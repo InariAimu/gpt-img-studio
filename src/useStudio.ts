@@ -12,6 +12,12 @@ import type { Asset, Bootstrap, GalleryTask, GenerationRequest, Job, NetworkConf
 
 export const desktop = isTauri();
 export interface Toast { id: number; message: string; error: boolean; detail?: string }
+export interface McpStatus {
+  supported: boolean;
+  listening: boolean;
+  bridgePath: string | null;
+  error: string | null;
+}
 export function useStudio() {
   const [boot, setBoot] = useState<Bootstrap>({ document: seed as StudioDocument, dataDir: '', hasImageKey: false, hasRefineKey: false });
   const [ready, setReady] = useState(!desktop);
@@ -22,6 +28,8 @@ export function useStudio() {
   const [settingsError, setSettingsError] = useState('');
   const [sync, setSync] = useState<SyncView>();
   const [syncBusy, setSyncBusy] = useState(false);
+  const [mcp, setMcp] = useState<McpStatus>();
+  const [mcpBusy, setMcpBusy] = useState(false);
   const [galleryTasks,setGalleryTasks]=useState<GalleryTask[]>([]);
   const [galleryDraft,setGalleryDraft]=useState<{assetIds:string[];selectedIds:string[]}|null>(null);
   const [activeGenerations, setActiveGenerations] = useState<Record<string, { startedAt: number; previousJobs: Set<string> }>>({});
@@ -315,6 +323,29 @@ export function useStudio() {
     }
   }, [accept, imageUrl, mutate, notify, requireDesktop]);
   const report = useCallback((error: unknown) => notify(error instanceof Error ? error.message : String(error), true), [notify]);
+  useEffect(() => {
+    if (!desktop) return;
+    let active = true;
+    let dispose: (() => void) | undefined;
+    void listen<McpStatus>('studio:mcp', event => {
+      if (active) setMcp(event.payload);
+    }).then(unlisten => {
+      if (!active) { unlisten(); return; }
+      dispose = unlisten;
+      return invoke<McpStatus>('mcp_status').then(status => { if (active) setMcp(status); });
+    }).catch(report);
+    return () => { active = false; dispose?.(); };
+  }, [report]);
+  async function setMcpEnabled(enabled: boolean) {
+    setMcpBusy(true);
+    try {
+      setMcp(await invoke<McpStatus>('set_mcp_enabled', { enabled }));
+    } catch (error) {
+      report(error);
+    } finally {
+      setMcpBusy(false);
+    }
+  }
   const listModels = useCallback(async (providerId: string) => { requireDesktop(); await settingsWrites.current!.idle(); return invoke<string[]>('list_provider_models',{providerId}); },[requireDesktop]);
   const usageRecords = useCallback(async () => { requireDesktop(); return invoke<UsageSummary>('usage_records'); },[requireDesktop]);
   const networkSettings = useCallback(async () => { requireDesktop(); await settingsWrites.current!.idle(); return invoke<NetworkState>('network_settings'); }, [requireDesktop]);
@@ -322,6 +353,6 @@ export function useStudio() {
   const exportUsage = useCallback(async () => { requireDesktop(); const destination=await save({title:'导出用量记录',defaultPath:'image-studio-usage.jsonl',filters:[{name:'JSON Lines',extensions:['jsonl']}]});if(destination){await invoke('export_usage',{destination});notify('用量日志已导出');} },[requireDesktop,notify]);
   const chooseDataDirectory = useCallback(async () => { requireDesktop(); return open({directory:true,multiple:false,title:'选择空的数据目录'}); },[requireDesktop]);
   const relocateData = useCallback(async (destination:string) => { requireDesktop(); await settingsWrites.current!.idle(); await invoke('relocate_data',{destination});notify('正在迁移数据并重启应用…'); },[requireDesktop,notify]);
-  return { ...boot, accept, registerSketchEditor, flushSketchEditors, apiError, setApiError, galleryTasks, galleryDraft, setGalleryDraft, requestGalleryImport, enqueueGalleryImport, controlGalleryImport, openGalleryPost, ready, loadError, toasts, settingsSaving, settingsError, sync, syncBusy, syncNow, refreshSync, notify, report, refresh, mutate, saveSettings, importImages, importClipboardImages, nameSession, exportImage, generate, generationStartedAt, refine, imageUrl, prepareAssetThumbnails, listModels, usageRecords, networkSettings, testNetworkSettings, exportUsage, chooseDataDirectory, relocateData, moveSession, registerSessionEditor, previewDeleteSession, deleteSession, previewSessionRollback, rollbackSession, previewDeleteWorkspace, deleteWorkspace, previewDeleteSessions, deleteSessions, moveSessions };
+  return { ...boot, accept, registerSketchEditor, flushSketchEditors, apiError, setApiError, galleryTasks, galleryDraft, setGalleryDraft, requestGalleryImport, enqueueGalleryImport, controlGalleryImport, openGalleryPost, ready, loadError, toasts, settingsSaving, settingsError, sync, syncBusy, syncNow, refreshSync, mcp, mcpBusy, setMcpEnabled, notify, report, refresh, mutate, saveSettings, importImages, importClipboardImages, nameSession, exportImage, generate, generationStartedAt, refine, imageUrl, prepareAssetThumbnails, listModels, usageRecords, networkSettings, testNetworkSettings, exportUsage, chooseDataDirectory, relocateData, moveSession, registerSessionEditor, previewDeleteSession, deleteSession, previewSessionRollback, rollbackSession, previewDeleteWorkspace, deleteWorkspace, previewDeleteSessions, deleteSessions, moveSessions };
 }
 export type Studio = ReturnType<typeof useStudio>;

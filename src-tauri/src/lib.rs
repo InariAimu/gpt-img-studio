@@ -18,13 +18,17 @@ mod sketch_library;
 mod gallery;
 mod gallery_import;
 mod thumbnails;
+mod mcp;
+#[cfg(windows)]
+mod mcp_pipe;
+mod mcp_queue;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use provider::GenerationRequest;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 use store::{
-    apply_action, find, id, insert_imports, list_mut, needs_auto_name, now, text, Result, Store,
+    apply_action, find, id, insert_imports, list_mut, needs_auto_name, new_session, now, text, Result, Store,
 };
 use tauri::{Emitter, Manager, State};
 
@@ -429,19 +433,41 @@ async fn generate(
     store: State<'_, Store>,
     request: GenerationRequest,
 ) -> Result<Value> {
+    run_generation(&app, &store, request, None).await
+}
+
+struct QueuedGeneration<'a> {
+    job_id: &'a str,
+    workspace_id: &'a str,
+    title: &'a str,
+    config: &'a mcp_queue::GenerationConfig,
+}
+
+async fn run_generation(
+    app: &tauri::AppHandle,
+    store: &Store,
+    request: GenerationRequest,
+    queued: Option<QueuedGeneration<'_>>,
+) -> Result<Value> {
     let _operation = store.operation()?;
-    let initial = provider::generation_document(&store.read()?,&request)?;
+    let mut initial = store.read()?;
+    let new_session = if let Some(queued) = &queued {
+        find(&initial, "workspaces", queued.workspace_id)?;
+        initial["settings"] = queued.config.resolve(&initial["settings"])?;
+        let mut session = new_session(queued.workspace_id, queued.title);
+        session["id"] = json!(request.session_id);
+        session["imageSelection"] = initial["settings"]["modelAssignments"]["image"].clone();
+        list_mut(&mut initial, "sessions")?.push(session.clone());
+        Some(session)
+    } else {
+        initial = provider::generation_document(&initial, &request)?;
+        None
+    };
     if request.prompt.trim().is_empty() {
         return Err("请先输入 Prompt".into());
     }
     if !provider::has_role_key(&initial["settings"], "image") {
         return Err("请先在设置中保存此生成服务的 API Key".into());
-    }
-    if initial["jobs"].as_array().is_some_and(|jobs| {
-        jobs.iter()
-            .any(|j| j["status"] == "running" && text(j, "sessionId") == request.session_id)
-    }) {
-        return Err("当前会话还有任务进行中，请等待完成".into());
     }
     provider::validate_generation_options(text(&initial["settings"]["generation"], "model"), text(&initial["settings"]["generation"], "apiMode"), &request)?;
     for reference_id in &request.reference_ids {
@@ -450,12 +476,20 @@ async fn generate(
         }
     }
     let previous_response_id = provider::previous_response_id(&initial, &request)?;
-    let job_id = id();
+    let job_id = queued.as_ref().map_or_else(id, |item| item.job_id.to_owned());
     let job = json!({"id":job_id,"sessionId":request.session_id,"prompt":request.prompt,"originalPrompt":request.original_prompt,"referenceIds":request.reference_ids,"contextMode":request.context_mode,"previousResponseId":previous_response_id,"imageSelection":initial["settings"]["modelAssignments"]["image"],"status":"running","createdAt":now(),"assetIds":[]});
     changed(
-        &app,
+        app,
         store.change(|doc| {
-            list_mut(doc, "jobs")?.insert(0, job);
+            let jobs = list_mut(doc, "jobs")?;
+            if jobs.iter().any(|j| j["id"] == job_id || (j["status"] == "running" && j["sessionId"] == request.session_id)) {
+                return Err("此任务已提交，或当前会话还有任务运行".into());
+            }
+            jobs.insert(0, job);
+            if let Some(session) = new_session {
+                find(doc, "workspaces", text(&session, "workspaceId"))?;
+                list_mut(doc, "sessions")?.insert(0, session);
+            }
             sketch_library::promote(doc, &request.reference_ids)?;
             let session = list_mut(doc, "sessions")?
                 .iter_mut()
@@ -467,7 +501,7 @@ async fn generate(
             Ok(())
         })?,
     );
-    let result = provider::generate(&store, &initial, &request).await;
+    let result = provider::generate(store, &initial, &request).await;
     let result: Result<Value> = match result {
         Ok(output) => {
             let session = find(&initial, "sessions", &request.session_id)?;
@@ -572,7 +606,7 @@ async fn generate(
         Ok(doc) => {
             let should_name = doc["settings"]["autoNameSessions"] != false
                 && find(&doc, "sessions", &request.session_id).is_ok_and(needs_auto_name);
-            let doc = changed(&app, doc);
+            let doc = changed(app, doc);
             if should_name {
                 let app = app.clone();
                 let session_id = request.session_id.clone();
@@ -595,7 +629,7 @@ async fn generate(
                     }
                     Ok(())
                 })
-                .map(|doc| changed(&app, doc));
+                .map(|doc| changed(app, doc));
             Err(error)
         }
     }
@@ -726,6 +760,7 @@ pub fn run() {
             app.manage(store);
             app.manage(sync::Runtime::default());
             app.manage(gallery_import::Runtime::default());
+            app.manage(mcp::Runtime::default());
             if let Some(path)=std::env::var_os("GPT_IMG_STUDIO_SYNC_CONFIG") {
                 sync::import_config(&app.state::<Store>(),&app.state::<sync::Runtime>(),PathBuf::from(path)).map_err(std::io::Error::other)?;
             }
@@ -734,6 +769,7 @@ pub fn run() {
                 .build()?;
             let document=app.state::<Store>().read().map_err(std::io::Error::other)?;
             taskbar::initialize(app.handle(),&document);
+            mcp::start(app.handle());
             Ok(())
         })
         .on_window_event(|window,event| {
@@ -750,6 +786,8 @@ pub fn run() {
             sketch::save_sketch,
             sketch::export_sketch_file,
             bootstrap,
+            mcp::mcp_status,
+            mcp::set_mcp_enabled,
             gallery_settings,
             gallery_tasks,
             enqueue_gallery_import,

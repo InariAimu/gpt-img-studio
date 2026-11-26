@@ -3,6 +3,7 @@ name = "gpt-img-studio"
 version = "0.1.0"
 license = "MIT"
 edition = "2021"
+default-run = "gpt-img-studio"
 description = "A local image generation and experimentation workspace"
 
 [lib]
@@ -23,7 +24,7 @@ serde_json = "1"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "system-proxy", "socks"] }
 hyper-util = { version = "0.1", features = ["client-proxy", "client-proxy-system"] }
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "sync", "net", "io-util"] }
 base64 = "0.22"
 sha2 = "0.10"
 sha1 = "0.10"
@@ -36,7 +37,7 @@ studio-sync = { path = "../sync" }
 resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "=0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

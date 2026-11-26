@@ -14,6 +14,7 @@ import Workspace from './Workspace';
 import WorkspaceTree from './WorkspaceTree';
 import Settings, { type SettingsTab } from './Settings';
 import SyncStatus from './SyncStatus';
+import { McpStatus } from './McpSettings';
 import SessionMoveDialog from './SessionMoveDialog';
 import SessionDeleteDialog from './SessionDeleteDialog';
 import WorkspaceDeleteDialog from './WorkspaceDeleteDialog';
@@ -222,7 +223,7 @@ export default function App() {
   }
 
   return <div className="app-shell">
-    <Titlebar studio={studio} onSyncSettings={()=>{setSettingsTab('sync');setPage('settings');}} />
+    <Titlebar studio={studio} onSyncSettings={()=>{setSettingsTab('sync');setPage('settings');}} onMcpSettings={()=>{setSettingsTab('mcp');setPage('settings');}} />
     <aside className="sidebar"><div className="sidebar-top"><nav aria-label="主要导航">{([
       ['gallery', Images, '图库'], ['references', ImagePlus, '参考图'], ['sketch', Pencil, '草图'], ['presets', WandSparkles, '效果预设'], ['jobs', ListChecks, '任务'],
     ] as const).map(([key, Icon, label]) => <button key={key} className={`nav-item ${page === key ? 'active' : ''}`} aria-current={page === key ? 'page' : undefined} onClick={() => openNavigationPage(key)}><Icon /><span>{label}</span>{key === 'jobs' && running > 0 && <span className="nav-count">{running}</span>}</button>)}</nav>
@@ -266,12 +267,12 @@ export default function App() {
   </div>;
 }
 
-function Titlebar({ studio, onSyncSettings }: { studio: Studio; onSyncSettings:()=>void }) {
+function Titlebar({ studio, onSyncSettings, onMcpSettings }: { studio: Studio; onSyncSettings:()=>void; onMcpSettings:()=>void }) {
   const report=studio.report;
   const [maximized, setMaximized] = useState(false);
   useEffect(() => { if (!desktop) return; let stop: (() => void) | undefined; let active = true; const window = getCurrentWindow(); const refresh = () => void window.isMaximized().then(value => active && setMaximized(value)); refresh(); void window.onResized(refresh).then(fn => active ? stop = fn : fn()); return () => { active = false; stop?.(); }; }, []);
   async function act(action: 'minimize' | 'maximize' | 'close') { if (!desktop) return; try { const window = getCurrentWindow(); if (action === 'minimize') await window.minimize(); if (action === 'close') await window.close(); if (action === 'maximize') { await window.toggleMaximize(); setMaximized(await window.isMaximized()); } } catch (error) { report(error); } }
-  return <header className="titlebar"><div className="titlebar-drag" data-tauri-drag-region onDoubleClick={() => void act('maximize')}><span className="brand-mark" data-tauri-drag-region><img src="/app-icon.png" alt="" width={24} height={24} draggable={false} data-tauri-drag-region /></span><span className="brand-name" data-tauri-drag-region>GPT Image Studio</span></div><SyncStatus studio={studio} onSettings={onSyncSettings}/><div className="window-controls"><button aria-label="最小化窗口" onClick={() => void act('minimize')}><Minus /></button><button aria-label={maximized ? '还原窗口' : '最大化窗口'} onClick={() => void act('maximize')}>{maximized ? <Minimize2 /> : <Maximize2 />}</button><button className="window-close" aria-label="关闭窗口" onClick={() => void act('close')}><X /></button></div></header>;
+  return <header className="titlebar"><div className="titlebar-drag" data-tauri-drag-region onDoubleClick={() => void act('maximize')}><span className="brand-mark" data-tauri-drag-region><img src="/app-icon.png" alt="" width={24} height={24} draggable={false} data-tauri-drag-region /></span><span className="brand-name" data-tauri-drag-region>GPT Image Studio</span></div><McpStatus studio={studio} onSettings={onMcpSettings}/><SyncStatus studio={studio} onSettings={onSyncSettings}/><div className="window-controls"><button aria-label="最小化窗口" onClick={() => void act('minimize')}><Minus /></button><button aria-label={maximized ? '还原窗口' : '最大化窗口'} onClick={() => void act('maximize')}>{maximized ? <Minimize2 /> : <Maximize2 />}</button><button className="window-close" aria-label="关闭窗口" onClick={() => void act('close')}><X /></button></div></header>;
 }
 
 function CreationDialog({ dialog, studio, currentWorkspaceId, onClose, onSession, onCreateSession }: { dialog: Exclude<DialogState, null | {kind:'move'|'delete';sessionId:string} | {kind:'delete-workspace';workspaceId:string;preview:WorkspaceDeletePreview}>; studio: Studio; currentWorkspaceId: string; onClose: () => void; onSession: (sessionId: string, workspaceId: string) => void; onCreateSession: (options: { workspaceId: string; title: string }) => Promise<void> }) {

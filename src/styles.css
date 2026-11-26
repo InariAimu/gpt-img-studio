@@ -92,6 +92,23 @@ kbd {font:var(--font-size-min) 'Segoe UI',sans-serif;color:var(--text-3);border:
 .window-controls button.window-close:hover {background:#c83d41;color:#fff;}
 .window-controls svg {width:13px;height:13px;}
 .titlebar-sync {position:relative;display:flex;align-items:center;gap:3px;margin-right:12px;flex-shrink:0;}
+.titlebar-mcp {display:flex;align-items:center;gap:5px;flex-shrink:0;margin-right:12px;}
+.mcp-indicator {height:28px;display:flex;align-items:center;gap:7px;padding:0 7px;border-radius:6px;color:var(--text-2);font-size:12px;}
+.mcp-indicator:hover {background:var(--selected);}
+.mcp-dot {width:6px;height:6px;border-radius:50%;background:var(--text-3);}
+.mcp-dot.listening {background:var(--success);}
+.mcp-dot.error {background:var(--danger);}
+.mcp-switch {position:relative;display:inline-block;width:30px;height:17px;flex-shrink:0;border:1px solid var(--line-strong);border-radius:999px;background:var(--selected);}
+.mcp-switch::after {position:absolute;content:'';top:3px;left:3px;width:9px;height:9px;border-radius:50%;background:var(--text-2);}
+.mcp-switch[aria-checked="true"] {border-color:var(--success);background:var(--success);}
+.mcp-switch[aria-checked="true"]::after {left:16px;background:var(--card);}
+.mcp-setting-row {padding-top:0;}
+.mcp-config,.mcp-settings-note {margin-top:16px;}
+.mcp-config-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.mcp-config-heading h3 {font-size:var(--font-size-med);font-weight:500;}
+.mcp-config pre {padding:12px;margin:8px 0;border:1px solid var(--line);border-radius:6px;background:var(--subtle);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;}
+.mcp-config p,.mcp-settings-note {font-size:var(--font-size-min);color:var(--text-3);}
+.mcp-settings-note[role="alert"] {color:var(--danger);}
 .sync-indicator,.sync-now {height:28px;display:flex;align-items:center;justify-content:center;gap:7px;border-radius:6px;color:var(--text-2);font-size:12px;}
 .sync-indicator {padding:0 8px;}
 .sync-now {width:30px;}
