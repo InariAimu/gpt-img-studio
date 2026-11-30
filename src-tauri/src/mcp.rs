@@ -95,6 +95,7 @@ pub fn start(app: &AppHandle) {
 mod local {
     use super::*;
     use crate::{
+        mcp_assets,
         mcp_pipe::{self, REQUEST_LIMIT, RESPONSE_LIMIT},
         mcp_queue,
         store::{find, text},
@@ -268,6 +269,7 @@ mod local {
                     "size": "auto", "quality": "auto"
                 }}))
             }
+            "list_workspace_assets" => mcp_assets::list(&store.read()?, args),
             "submit_generation_batch" => {
                 let result = mcp_queue::enqueue(&store, args)?;
                 runtime.wake.notify_one();
@@ -282,53 +284,79 @@ mod local {
     fn thumbnail(store: &Store, asset_id: &str) -> Result<Value> {
         let doc = store.read()?;
         let asset = find(&doc, "assets", asset_id)?;
-        let generated = doc["jobs"].as_array().into_iter().flatten().any(|job| {
-            job["status"] == "completed"
-                && job["assetIds"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == asset_id))
-        });
-        if !generated || asset["demo"] == true {
-            return Err("只能读取生成结果的缩略图".into());
+        if !mcp_assets::visible(asset) {
+            return Err("此资产不提供 MCP 缩略图".into());
         }
-        let relative = Path::new(text(asset, "thumbnailPath"));
-        if !relative.starts_with("thumbnails")
+        let root = store.root.canonicalize().map_err(|_| "图库目录不可用")?;
+        let cached = read_image_file(&root, "thumbnails", text(asset, "thumbnailPath"), 4 << 20)?;
+        let bytes = match cached {
+            Some(bytes) => bytes,
+            None => {
+                // Synced and older imports may only have an original locally.
+                let svg = asset["mime"] == "image/svg+xml";
+                let limit = if svg { 8 << 20 } else { 128 << 20 };
+                let original = read_image_file(&root, "assets", text(asset, "path"), limit)?
+                    .ok_or("缩略图和原图均未在本机就绪")?;
+                if svg {
+                    crate::svg::render(&original)?.2
+                } else {
+                    original
+                }
+            }
+        };
+        let (decoded, _, _) = crate::thumbnails::decode_raster(&bytes)?;
+        let preview = if decoded.width().max(decoded.height()) > 384 {
+            decoded.thumbnail(384, 384)
+        } else {
+            decoded
+        };
+        let mut encoded = io::Cursor::new(Vec::new());
+        preview
+            .write_to(&mut encoded, image::ImageFormat::WebP)
+            .map_err(|_| "无法编码缩略图")?;
+        Ok(json!({
+            "metadata": {"assetId": asset_id, "title": asset["title"], "width": preview.width(), "height": preview.height()},
+            "image": {"type": "image", "mimeType": "image/webp", "data": STANDARD.encode(encoded.into_inner())}
+        }))
+    }
+
+    fn read_image_file(
+        root: &Path,
+        directory: &str,
+        relative: &str,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        use std::io::Read;
+        if relative.is_empty() {
+            return Ok(None);
+        }
+        let relative = Path::new(relative);
+        if !relative.starts_with(directory)
             || relative
                 .components()
                 .any(|c| !matches!(c, std::path::Component::Normal(_)))
         {
-            return Err("此图片没有可用的本机缩略图".into());
+            return Err("图片路径无效".into());
         }
-        let root = store.root.canonicalize().map_err(|_| "图库目录不可用")?;
-        let path = root
-            .join(relative)
-            .canonicalize()
-            .map_err(|_| "缩略图尚未在本机就绪")?;
-        if !path.starts_with(root.join("thumbnails")) {
-            return Err("缩略图路径超出图库目录".into());
-        }
-        use std::io::Read;
-        let file = fs::File::open(path).map_err(|_| "无法打开缩略图")?;
-        let mut bytes = vec![];
-        file.take(4 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "无法读取缩略图")?;
-        if bytes.len() > 4 * 1024 * 1024 {
-            return Err("缩略图超过 4 MiB".into());
-        }
-        let mime = match image::guess_format(&bytes) {
-            Ok(image::ImageFormat::Png) => "image/png",
-            Ok(image::ImageFormat::WebP) => "image/webp",
-            Ok(image::ImageFormat::Jpeg) => "image/jpeg",
-            _ => return Err("缩略图格式无效".into()),
+        let path = match root.join(relative).canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("无法访问本机图片".into()),
         };
-        let size = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format()
-            .and_then(|r| r.into_dimensions().map_err(io::Error::other))
-            .map_err(|_| "无法读取缩略图尺寸")?;
-        Ok(json!({
-            "metadata": {"assetId": asset_id, "title": asset["title"], "width": size.0, "height": size.1},
-            "image": {"type": "image", "mimeType": mime, "data": STANDARD.encode(bytes)}
-        }))
+        if !path.starts_with(root.join(directory)) {
+            return Err("图片路径超出图库目录".into());
+        }
+        let file = fs::File::open(path).map_err(|_| "无法打开本机图片")?;
+        if file.metadata().map_err(|_| "无法读取图片信息")?.len() > limit {
+            return Err("图片超过读取上限".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "无法读取本机图片")?;
+        if bytes.len() as u64 > limit {
+            return Err("图片超过读取上限".into());
+        }
+        Ok(Some(bytes))
     }
 }

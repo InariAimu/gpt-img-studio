@@ -69,6 +69,15 @@ mod bridge {
             {"name": "list_workspaces", "description": "List Studio workspace IDs and current generation defaults.",
              "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
              "annotations": {"readOnlyHint": true}},
+            {"name": "list_workspace_assets", "description": "Page through individual generated outputs (including desktop history) or reference images owned or used by a workspace. Discarded sessions are included and marked. Pass nextCursor as cursor with the same filters until null.",
+             "inputSchema": {"type": "object", "required": ["workspaceId"], "additionalProperties": false,
+                "properties": {
+                    "workspaceId": {"type": "string", "minLength": 1},
+                    "kind": {"type": "string", "enum": ["generated", "reference"], "default": "generated"},
+                    "includeGlobalReferences": {"type": "boolean", "default": false, "description": "In reference mode also list unused global references."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                    "cursor": {"type": "string"}
+                }}, "annotations": {"readOnlyHint": true}},
             {"name": "submit_generation_batch", "description": "Queue independent image generations in order. Each item creates one session and image using the configured provider. Reuse the same clientRequestId to recover a submission.",
              "inputSchema": {"type": "object", "required": ["clientRequestId", "workspaceId", "items"], "additionalProperties": false,
                 "properties": {
@@ -88,7 +97,7 @@ mod bridge {
              "inputSchema": {"type": "object", "required": ["batchId"], "additionalProperties": false,
                              "properties": {"batchId": {"type": "string"}}},
              "annotations": {"readOnlyHint": true}},
-            {"name": "get_thumbnail", "description": "Read a Studio generated asset thumbnail as image content. Use an assetId returned by the batch status.",
+            {"name": "get_thumbnail", "description": "Read a generated image or reference as a thumbnail (up to 384 pixels on its longest edge). Use an assetId from list_workspace_assets or get_generation_batch.",
              "inputSchema": {"type": "object", "required": ["assetId"], "additionalProperties": false,
                              "properties": {"assetId": {"type": "string"}}},
              "annotations": {"readOnlyHint": true}}
@@ -142,6 +151,7 @@ mod bridge {
                 if !matches!(
                     name,
                     "list_workspaces"
+                        | "list_workspace_assets"
                         | "submit_generation_batch"
                         | "get_generation_batch"
                         | "get_thumbnail"

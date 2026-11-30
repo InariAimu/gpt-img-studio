@@ -20,6 +20,8 @@ mod gallery_import;
 mod thumbnails;
 mod mcp;
 #[cfg(windows)]
+mod mcp_assets;
+#[cfg(windows)]
 mod mcp_pipe;
 mod mcp_queue;
 use base64::{engine::general_purpose::STANDARD, Engine};
