@@ -231,6 +231,12 @@ pub fn init(db: &Connection) -> Result<()> {
     ).map_err(|e| e.to_string())
 }
 
+pub fn has_pending(store: &Store) -> Result<bool> {
+    let db = store.connection.lock().map_err(|e| e.to_string())?;
+    db.query_row("SELECT EXISTS(SELECT 1 FROM mcp_batches WHERE pending=1)", [], |r| r.get(0))
+        .map_err(|e| e.to_string())
+}
+
 pub fn enabled(store: &Store) -> Result<bool> {
     let db = store.connection.lock().map_err(|e| e.to_string())?;
     db.query_row("SELECT enabled FROM mcp_settings WHERE id=1", [], |r| {

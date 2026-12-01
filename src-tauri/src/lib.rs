@@ -38,6 +38,16 @@ fn changed(app: &tauri::AppHandle, document: Value) -> Value {
     let _ = app.emit("studio:changed", &document);
     document
 }
+fn storage_base(app: &tauri::AppHandle) -> Result<PathBuf> {
+    if let Some(directory) = std::env::var_os("GPT_IMG_STUDIO_DATA_DIR") {
+        let path = PathBuf::from(directory);
+        if !path.is_absolute() {
+            return Err("GPT_IMG_STUDIO_DATA_DIR 必须是绝对路径".into());
+        }
+        return Ok(path);
+    }
+    app.path().app_data_dir().map_err(|error| error.to_string())
+}
 fn bootstrap_value(app: &tauri::AppHandle, store: &Store) -> Result<Value> {
     let document = store.read()?;
     let settings = &document["settings"];
@@ -58,7 +68,7 @@ fn bootstrap_value(app: &tauri::AppHandle, store: &Store) -> Result<Value> {
         })
         .collect();
     Ok(
-        json!({"document":document,"dataDir":store.root.to_string_lossy(),"hasImageKey":has_image_key,"hasRefineKey":has_refine_key,"providerKeys":provider_keys,"storageNotice":app.path().app_data_dir().ok().and_then(|base|storage::notice(&base))}),
+        json!({"document":document,"dataDir":store.root.to_string_lossy(),"hasImageKey":has_image_key,"hasRefineKey":has_refine_key,"providerKeys":provider_keys,"storageNotice":storage_base(app).ok().and_then(|base|storage::notice(&base))}),
     )
 }
 #[tauri::command]
@@ -220,7 +230,8 @@ fn network_settings(store: State<'_, Store>) -> Result<Value> {
     network::view(&store.read()?["settings"])
 }
 #[tauri::command]
-async fn test_network_settings(settings: network::Settings) -> Result<Value> {
+async fn test_network_settings(store: State<'_, Store>, settings: network::Settings) -> Result<Value> {
+    let _operation = store.operation()?;
     network::test(settings).await
 }
 #[tauri::command]
@@ -411,6 +422,7 @@ async fn name_session(app: tauri::AppHandle, session_id: String) -> Result<Value
 }
 #[tauri::command]
 fn export_asset(store: State<'_, Store>, asset_id: String, destination: String) -> Result<()> {
+    let _operation = store.operation()?;
     let doc = store.read()?;
     let source = store.asset_path(find(&doc, "assets", &asset_id)?)?;
     let destination = PathBuf::from(destination);
@@ -662,6 +674,10 @@ async fn refine_prompt(
 }
 
 #[tauri::command]
+fn can_relocate_data(store: State<'_, Store>) -> Result<bool> {
+    store.can_relocate()
+}
+#[tauri::command]
 fn relocate_data(
     app: tauri::AppHandle,
     store: State<'_, Store>,
@@ -669,7 +685,7 @@ fn relocate_data(
 ) -> Result<()> {
     store.reserve_relocation()?;
     let result = (|| -> Result<()> {
-        let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let base = storage_base(&app)?;
         storage::request_move(&base, &store.root, &PathBuf::from(destination))
     })();
     if let Err(error) = result {
@@ -684,6 +700,7 @@ fn relocate_data(
 }
 #[tauri::command]
 async fn list_provider_models(store: State<'_, Store>, provider_id: String) -> Result<Value> {
+    let _operation = store.operation()?;
     provider::list_models(&store.read()?, &provider_id).await
 }
 #[tauri::command]
@@ -703,6 +720,7 @@ fn usage_records(store: State<'_, Store>) -> Result<Value> {
 }
 #[tauri::command]
 fn export_usage(store: State<'_, Store>, destination: String) -> Result<()> {
+    let _operation = store.operation()?;
     let target = PathBuf::from(destination);
     if !target.is_absolute() {
         return Err("请选择绝对路径".into());
@@ -727,12 +745,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let location = app.path().app_data_dir()?;
-            let root = if let Some(root)=std::env::var_os("GPT_IMG_STUDIO_DATA_DIR") {
-                let root=PathBuf::from(root);
-                if !root.is_absolute(){return Err("GPT_IMG_STUDIO_DATA_DIR 必须是绝对路径".into());}
-                root
-            } else {storage::resolve(&location).map_err(std::io::Error::other)?};
+            let location = storage_base(app.handle()).map_err(std::io::Error::other)?;
+            let root = storage::resolve(&location).map_err(std::io::Error::other)?;
             let store = Store::open(root).map_err(std::io::Error::other)?;
             store.init_sync().map_err(std::io::Error::other)?;
             let saved = store.read().map_err(std::io::Error::other)?;
@@ -826,6 +840,7 @@ pub fn run() {
             export_asset,
             generate,
             refine_prompt,
+            can_relocate_data,
             relocate_data,
             list_provider_models,
             usage_records,

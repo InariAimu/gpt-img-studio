@@ -334,9 +334,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("original");
         let target = temp.path().join("moved");
-        drop(crate::store::Store::open(source.clone()).unwrap());
-        fs::create_dir_all(source.join("assets")).unwrap();
-        fs::write(source.join("assets/original.png"), b"original-bytes").unwrap();
+        let store = crate::store::Store::open(source.clone()).unwrap();
+        let original = include_bytes!("../icons/icon.png");
+        let asset = store.save_image(original, "fixture").unwrap();
+        let path = text(&asset, "path");
+        let thumbnail = text(&asset, "thumbnailPath");
+        let preview = fs::read(source.join(thumbnail)).unwrap();
+        store.change(|doc| {
+            doc["assets"].as_array_mut().unwrap().push(asset.clone());
+            Ok(())
+        }).unwrap();
+        drop(store);
         request_move(&source, &source, &target).unwrap();
         let resolved = resolve(&source).unwrap();
         assert_eq!(
@@ -346,10 +354,11 @@ mod tests {
             notice(&source)
         );
         assert_eq!(
-            fs::read(target.join("assets/original.png")).unwrap(),
-            b"original-bytes"
+            fs::read(target.join(path)).unwrap(),
+            original.as_slice()
         );
-        assert!(!source.join("assets/original.png").exists());
+        assert_eq!(fs::read(target.join(thumbnail)).unwrap(), preview);
+        assert!(!source.join(path).exists());
         assert!(source.join(LOCATOR).exists());
         assert_eq!(resolve(&source).unwrap(), resolved);
         let busy = temp.path().join("busy");
@@ -395,6 +404,8 @@ mod tests {
         let target2 = temp.path().join("target2");
         request_move(&source, &source, &target2).unwrap();
         resolve(&source).unwrap();
+        let journal = fs::read_to_string(target2.join("usage/usage.jsonl")).unwrap();
+        assert!(journal.contains("persisted"));
         let moved = crate::store::Store::open(target2).unwrap();
         assert_eq!(moved.usage_events().unwrap()[0]["id"], "persisted");
     }

@@ -94,33 +94,47 @@ impl Store {
     }
     pub fn operation(&self) -> Result<OperationGuard<'_>> {
         self.ensure_writable()?;
-        self.operations.fetch_add(1, Ordering::AcqRel);
+        self.operations.fetch_add(1, Ordering::SeqCst);
         if let Err(error) = self.ensure_writable() {
             self.operations.fetch_sub(1, Ordering::AcqRel);
             return Err(error);
         }
         Ok(OperationGuard(self))
     }
+    fn has_active_tasks(&self, include_mcp_queue: bool) -> Result<bool> {
+        Ok(self.operations.load(Ordering::SeqCst) > 0
+            || crate::gallery_import::has_pending(self)?
+            || (include_mcp_queue && crate::mcp_queue::has_pending(self)?))
+    }
+    pub fn can_relocate(&self) -> Result<bool> {
+        Ok(!self.relocating.load(Ordering::SeqCst) && !self.has_active_tasks(true)?)
+    }
     pub fn reserve_relocation(&self) -> Result<()> {
+        self.reserve_idle(true)
+    }
+    fn reserve_idle(&self, include_mcp_queue: bool) -> Result<()> {
         if self
             .relocating
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::Acquire)
             .is_err()
         {
             return Err("正在迁移数据，请等待重启".into());
         }
-        let gallery_pending = match crate::gallery_import::has_pending(self) { Ok(value) => value, Err(error) => { self.cancel_relocation(); return Err(error); } };
-        if self.operations.load(Ordering::Acquire) > 0 || gallery_pending {
+        let result = match self.has_active_tasks(include_mcp_queue) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err("仍有任务正在执行或排队，请等任务完成后再试".into()),
+            Err(error) => Err(error),
+        };
+        if result.is_err() {
             self.cancel_relocation();
-            return Err("仍有任务正在进行，请等待生成、命名或导入完成后再迁移".into());
         }
-        Ok(())
+        result
     }
     pub fn cancel_relocation(&self) {
         self.relocating.store(false, Ordering::Release);
     }
     fn ensure_writable(&self) -> Result<()> {
-        if self.relocating.load(Ordering::Acquire) {
+        if self.relocating.load(Ordering::SeqCst) {
             Err("数据目录正在切换，请等待重启".into())
         } else {
             Ok(())
@@ -169,11 +183,11 @@ impl Store {
         self.change_if(|doc| update(doc).map(|()| true)).map(|(doc, _)| doc)
     }
     pub(crate) fn change_if(&self, update: impl FnOnce(&mut Value) -> Result<bool>) -> Result<(Value, bool)> {
-        self.ensure_writable()?;
+        let _op = self.operation()?;
         self.change_locked(update)
     }
     pub fn change_when_idle(&self, update: impl FnOnce(&mut Value) -> Result<()>) -> Result<Value> {
-        self.reserve_relocation()?;
+        self.reserve_idle(false)?;
         let _guard = IdleWriteGuard(self);
         self.change_locked(|doc| update(doc).map(|()| true)).map(|(doc, _)| doc)
     }
@@ -206,7 +220,7 @@ impl Store {
         self.delete_recycling(|doc| crate::workspace_delete::apply(doc, workspace_id, token), |before, after| crate::session_delete::Archive::stage_workspace(&self.root, before, after, workspace_id), recycle)
     }
     fn delete_recycling(&self, apply: impl FnOnce(&mut Value) -> Result<()>, stage: impl FnOnce(&Value, &Value) -> Result<crate::session_delete::Archive>, recycle: impl FnOnce(&Path) -> Result<()>) -> Result<Value> {
-        self.reserve_relocation()?;
+        self.reserve_idle(false)?;
         let _guard = IdleWriteGuard(self);
         let connection = self.connection.lock().map_err(|_| "图库正在恢复，请重启应用")?;
         let saved: String = connection.query_row("SELECT document FROM studio_state WHERE id=1", [], |row| row.get(0)).map_err(|e|e.to_string())?;
@@ -1257,13 +1271,31 @@ mod tests {
     fn relocation_waits_for_active_operations_and_blocks_new_writes() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().to_path_buf()).unwrap();
+        assert!(store.can_relocate().unwrap());
         let operation = store.operation().unwrap();
+        assert!(!store.can_relocate().unwrap());
         assert!(store.reserve_relocation().is_err());
         drop(operation);
+        store.connection.lock().unwrap().execute(
+            "INSERT INTO mcp_batches(id,request_id,request,pending,data) VALUES('batch','request','{}',1,'{}')", [],
+        ).unwrap();
+        assert!(!store.can_relocate().unwrap());
+        assert!(store.reserve_relocation().is_err());
+        assert!(store.operation().is_ok());
+        store.connection.lock().unwrap().execute("UPDATE mcp_batches SET pending=0", []).unwrap();
+        store.connection.lock().unwrap().execute(
+            "INSERT INTO gallery_import_tasks VALUES('import','now',?1)", [r#"{"status":"queued"}"#],
+        ).unwrap();
+        assert!(!store.can_relocate().unwrap());
+        assert!(store.reserve_relocation().is_err());
+        store.connection.lock().unwrap().execute("UPDATE gallery_import_tasks SET data=?1", [r#"{"status":"completed"}"#]).unwrap();
+        assert!(store.can_relocate().unwrap());
         store.reserve_relocation().unwrap();
+        assert!(!store.can_relocate().unwrap());
         assert!(store.operation().is_err());
         assert!(store.change(|_| Ok(())).is_err());
         store.cancel_relocation();
+        assert!(store.can_relocate().unwrap());
         assert!(store.operation().is_ok());
     }
     #[test]

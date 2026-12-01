@@ -26,7 +26,9 @@ fn save(db: &Connection, task: &Value) -> Result<()> {
 }
 fn pending(task: &Value) -> bool { matches!(text(task,"status"),"queued"|"running") }
 pub fn has_pending(store: &Store) -> Result<bool> {
-    Ok(tasks(&*store.connection.lock().map_err(|e|e.to_string())?)?.iter().any(pending))
+    let db = store.connection.lock().map_err(|e| e.to_string())?;
+    db.query_row("SELECT EXISTS(SELECT 1 FROM gallery_import_tasks WHERE json_extract(data, '$.status') IN ('queued','running'))", [], |r| r.get(0))
+        .map_err(|e| e.to_string())
 }
 pub fn recover(store: &Store) -> Result<()> {
     let db=store.connection.lock().map_err(|e|e.to_string())?;

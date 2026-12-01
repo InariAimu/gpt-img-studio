@@ -587,19 +587,15 @@ kbd {font:var(--font-size-min) 'Segoe UI',sans-serif;color:var(--text-3);border:
 .accent-options {height:35px;display:flex;align-items:center;gap:10px;}
 .accent-options button {height:23px;width:23px;border-radius:50%;display:grid;place-items:center;color:#fff;}
 .accent-options button.selected {outline:1px solid var(--text-2);outline-offset:3px;}
-.storage-row {display:flex;gap:11px;align-items:center;margin-left:29px;padding:12px 0;}
-.storage-row>svg {width:17px;height:17px;color:var(--text-3);}
-.storage-row>div {min-width:0;}
-.storage-row strong {font-size:var(--font-size-min);font-weight:500;}
-.storage-row p {font-size:var(--font-size-min);color:var(--text-3);margin-top:3px;}
-.data-directory {overflow-wrap:anywhere;user-select:all;}
-.storage-location {margin:15px 0 0 29px;}
+.storage-location {margin-left:29px;}
 .storage-location .field {margin-left:0;}
 .storage-location-input {display:flex;gap:8px;align-items:center;}
 .storage-location-input input {flex:1;min-width:0;}
 .storage-location-footer {display:flex;gap:15px;align-items:center;justify-content:space-between;}
 .storage-location-footer p {font-size:var(--font-size-min);line-height:1.8;color:var(--text-3);}
-.storage-row .subtle-badge {margin-left:auto;}
+.migration-paths {display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 16px;margin:0 0 16px;font-size:var(--font-size-min);}
+.migration-paths dt {color:var(--text-3);}
+.migration-paths dd {margin:0;overflow-wrap:anywhere;user-select:text;}
 .settings-section.settings-about {padding:20px;border-radius:12px;text-align:left;}
 .settings-about h2 {font-size:18px;font-weight:600;line-height:1.5;}
 .settings-about .about-version {margin-top:8px;color:var(--text-2);overflow-wrap:anywhere;}
