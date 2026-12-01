@@ -24,10 +24,13 @@ struct Submission {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Prompt {
     title: String,
     prompt: String,
+    // Empty inputs must serialize exactly as before for existing request hashes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reference_ids: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -59,20 +62,13 @@ impl GenerationConfig {
         if !provider::has_role_key(&settings, "image") {
             return Err("请先为所用模型提供商保存 API Key".into());
         }
-        let config = Self {
+        Ok(Self {
             image: settings["modelAssignments"]["image"].clone(),
             main: settings["modelAssignments"]["imageMain"].clone(),
             generation: settings["generation"].clone(),
             size: input.size.clone().unwrap_or_else(|| "auto".into()),
             quality: input.quality.clone().unwrap_or_else(|| "auto".into()),
-        };
-        let item = Item::new(&input.items[0]);
-        provider::validate_generation_options(
-            text(&config.generation, "model"),
-            text(&config.generation, "apiMode"),
-            &config.request(&item),
-        )?;
-        Ok(config)
+        })
     }
 
     pub fn resolve(&self, settings: &Value) -> Result<Value> {
@@ -91,7 +87,7 @@ impl GenerationConfig {
             session_id: item.session_id.clone(),
             prompt: item.prompt.clone(),
             original_prompt: item.prompt.clone(),
-            reference_ids: vec![],
+            reference_ids: item.reference_ids.clone(),
             size: self.size.clone(),
             quality: self.quality.clone(),
             complexity: Some("auto".into()),
@@ -124,6 +120,8 @@ struct Item {
     session_id: String,
     title: String,
     prompt: String,
+    #[serde(default)]
+    reference_ids: Vec<String>,
     status: Status,
     asset_ids: Vec<String>,
     error: Option<String>,
@@ -136,6 +134,7 @@ impl Item {
             session_id: id(),
             title: prompt.title.trim().into(),
             prompt: prompt.prompt.clone(),
+            reference_ids: prompt.reference_ids.clone(),
             status: Status::Queued,
             asset_ids: vec![],
             error: None,
@@ -209,7 +208,7 @@ impl Batch {
             .map(|i| {
                 json!({
                     "jobId": i.job_id, "sessionId": i.session_id, "title": i.title,
-                    "status": i.status, "assetIds": i.asset_ids, "error": i.error
+                    "status": i.status, "referenceIds": i.reference_ids, "assetIds": i.asset_ids, "error": i.error
                 })
             })
             .collect();
@@ -310,13 +309,24 @@ pub fn enqueue(store: &Store, args: Value) -> Result<Value> {
     }
     let doc = store.read()?;
     find(&doc, "workspaces", &input.workspace_id)?;
+    for (index, prompt) in input.items.iter().enumerate() {
+        provider::reference_files(store, &doc, &prompt.reference_ids, crate::mcp_assets::visible)
+            .map_err(|error| format!("第 {} 项：{error}", index + 1))?;
+    }
     let config = GenerationConfig::from_submission(&doc["settings"], &input)?;
+    let items: Vec<_> = input.items.iter().map(Item::new).collect();
+    // Generation options are shared by every item (one independent PNG each).
+    provider::validate_generation_options(
+        text(&config.generation, "model"),
+        text(&config.generation, "apiMode"),
+        &config.request(&items[0]),
+    )?;
     let batch = Batch {
         id: id(),
         workspace_id: input.workspace_id,
         created_at: now(),
         config,
-        items: input.items.iter().map(Item::new).collect(),
+        items,
     };
     let db = store.connection.lock().map_err(|e| e.to_string())?;
     if let Some(view) = existing(&db, &input.client_request_id, &request)? {

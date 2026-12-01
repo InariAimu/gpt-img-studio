@@ -39,7 +39,7 @@ export default function McpSettings({ studio }: { studio: Studio }) {
   return <section className="settings-section">
     <div className="settings-section-heading">
       <Plug />
-      <div><h2>MCP Server</h2><p>让本机 Agent 浏览工作区作品、生成提示词和参考图缩略图，也可提交生图批次并查看进度。</p></div>
+      <div><h2>MCP Server</h2><p>让本机 Agent 浏览工作区作品、提示词和缩略图，按指定的参考图顺序提交生图批次并查看进度。</p></div>
     </div>
     <div className="model-assignment mcp-setting-row">
       <div>

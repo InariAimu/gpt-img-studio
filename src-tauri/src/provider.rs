@@ -9,7 +9,7 @@ use reqwest::{multipart, Client};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fs, time::Duration};
+use std::{fs, io::Read, time::Duration};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -378,45 +378,70 @@ pub fn image_entries(value: &Value, responses: bool) -> Vec<(String, Option<Stri
         })
         .unwrap_or_default()
 }
+const MAX_REFERENCE_BYTES: u64 = 50 * 1024 * 1024;
+
+pub(crate) fn reference_files<'a>(
+    store: &Store,
+    doc: &'a Value,
+    ids: &[String],
+    eligible: impl Fn(&Value) -> bool,
+) -> Result<Vec<(fs::File, &'a Value)>> {
+    if ids.len() > 8 {
+        return Err("第 9 张参考图超出每项最多 8 张的限制".into());
+    }
+    let mut files = Vec::with_capacity(ids.len());
+    let mut remaining = MAX_REFERENCE_BYTES;
+    for (index, id) in ids.iter().enumerate() {
+        let error = |message: &str| format!("第 {} 张参考图：{message}", index + 1);
+        let asset = find(doc, "assets", id).map_err(|_| error("资产不存在"))?;
+        if !eligible(asset) {
+            return Err(error("资产不可用于此请求"));
+        }
+        match text(asset, "mime") {
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif" => {}
+            "image/svg+xml" => return Err(error("SVG 不能作为参考图，请先转换为 PNG 或 WebP")),
+            _ => return Err(error("不支持的参考图格式")),
+        }
+        let path = store.asset_path(asset).map_err(|_| error("本机原图不可用"))?;
+        let file = fs::File::open(path).map_err(|_| error("无法打开本机原图"))?;
+        let meta = file.metadata().map_err(|_| error("无法读取原图信息"))?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(error("原图文件无效"));
+        }
+        remaining = remaining
+            .checked_sub(meta.len())
+            .ok_or_else(|| error("参考图总大小超过 50 MiB"))?;
+        files.push((file, asset));
+    }
+    Ok(files)
+}
+
 fn image_data(
     store: &Store,
     doc: &Value,
     ids: &[String],
 ) -> Result<Vec<(Vec<u8>, String, String)>> {
-    if ids.len() > 8 {
-        return Err("第一版最多支持 8 张参考图".into());
+    let files = reference_files(store, doc, ids, |_| true)?;
+    let mut images = Vec::with_capacity(files.len());
+    let mut remaining = MAX_REFERENCE_BYTES;
+    for (index, (file, asset)) in files.into_iter().enumerate() {
+        let mut bytes = Vec::new();
+        file.take(remaining + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| format!("第 {} 张参考图：无法读取本机原图", index + 1))?;
+        remaining = remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or_else(|| format!("第 {} 张参考图：参考图总大小超过 50 MiB", index + 1))?;
+        let mime = text(asset, "mime");
+        let extension = if mime == "image/jpeg" {
+            "jpg"
+        } else {
+            mime.trim_start_matches("image/")
+        };
+        let prefix: String = text(asset, "id").chars().take(8).collect();
+        images.push((bytes, mime.to_owned(), format!("reference-{prefix}.{extension}")));
     }
-    let mut total = 0;
-    ids.iter()
-        .map(|id| {
-            let asset = find(doc, "assets", id)?;
-            if text(asset, "mime") == "image/svg+xml" {
-                return Err("SVG 不能作为图片编辑参考图，请先导出并转换为 PNG 或 WebP".into());
-            }
-            let bytes = fs::read(store.asset_path(asset)?).map_err(|e| e.to_string())?;
-            total += bytes.len();
-            if total > 50 * 1024 * 1024 {
-                return Err("参考图总大小不能超过 50 MB".into());
-            }
-            Ok((
-                bytes,
-                text(asset, "mime").into(),
-                format!(
-                    "reference-{}.{}",
-                    &id[..id.len().min(8)],
-                    if text(asset, "mime") == "image/jpeg" {
-                        "jpg"
-                    } else if text(asset, "mime") == "image/webp" {
-                        "webp"
-                    } else if text(asset, "mime") == "image/gif" {
-                        "gif"
-                    } else {
-                        "png"
-                    }
-                ),
-            ))
-        })
-        .collect()
+    Ok(images)
 }
 
 pub fn generation_document(doc: &Value, request: &GenerationRequest) -> Result<Value> {

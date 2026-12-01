@@ -19,7 +19,6 @@ mod gallery;
 mod gallery_import;
 mod thumbnails;
 mod mcp;
-#[cfg(windows)]
 mod mcp_assets;
 #[cfg(windows)]
 mod mcp_pipe;
@@ -472,8 +471,13 @@ async fn run_generation(
         return Err("请先在设置中保存此生成服务的 API Key".into());
     }
     provider::validate_generation_options(text(&initial["settings"]["generation"], "model"), text(&initial["settings"]["generation"], "apiMode"), &request)?;
-    for reference_id in &request.reference_ids {
-        if text(find(&initial, "assets", reference_id)?, "mime") == "image/svg+xml" {
+    for (index, reference_id) in request.reference_ids.iter().enumerate() {
+        let asset = find(&initial, "assets", reference_id)
+            .map_err(|_| format!("第 {} 张参考图已不存在", index + 1))?;
+        if queued.is_some() && !mcp_assets::visible(asset) {
+            return Err(format!("第 {} 张参考图已不可用于 MCP", index + 1));
+        }
+        if text(asset, "mime") == "image/svg+xml" {
             return Err("SVG 不能作为图片编辑参考图，请先导出并转换为 PNG 或 WebP".into());
         }
     }

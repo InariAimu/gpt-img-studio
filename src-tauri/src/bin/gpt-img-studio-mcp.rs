@@ -90,10 +90,12 @@ mod bridge {
                     "quality": {"type": "string", "default": "auto"},
                     "items": {"type": "array", "minItems": 1, "maxItems": 32,
                         "items": {"type": "object", "required": ["title", "prompt"], "additionalProperties": false,
-                            "properties": {"title": {"type": "string", "maxLength": 80}, "prompt": {"type": "string"}}}}
+                            "properties": {"title": {"type": "string", "maxLength": 80}, "prompt": {"type": "string"},
+                                "referenceIds": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1},
+                                    "description": "Ordered Studio asset IDs from list_workspace_assets. The first ID is image 1 in the prompt. Up to 50 MiB of local raster originals per item. Omit or use [] for text-only generation."}}}}
                 }},
              "annotations": {"destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
-            {"name": "get_generation_batch", "description": "Get progress, errors and resulting asset IDs for an existing batch.",
+            {"name": "get_generation_batch", "description": "Get progress, ordered input reference IDs, errors and resulting asset IDs for an existing batch.",
              "inputSchema": {"type": "object", "required": ["batchId"], "additionalProperties": false,
                              "properties": {"batchId": {"type": "string"}}},
              "annotations": {"readOnlyHint": true}},

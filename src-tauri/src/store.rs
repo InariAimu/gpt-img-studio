@@ -377,7 +377,7 @@ impl Store {
             .canonicalize()
             .map_err(|e| format!("无法读取原图：{e}"))?;
         let root = self.root.canonicalize().map_err(|e| e.to_string())?;
-        if !path.starts_with(root) {
+        if !path.starts_with(root.join("assets")) {
             return Err("图片路径超出本地图库范围".into());
         }
         Ok(path)
