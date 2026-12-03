@@ -204,6 +204,9 @@ kbd {font:var(--font-size-min) 'Segoe UI',sans-serif;color:var(--text-3);border:
 .asset-card {min-width:0;position:relative;}
 .asset-main {display:flex;flex-direction:column;width:100%;text-align:left;min-width:0;}
 .asset-frame {position:relative;display:flex;align-items:center;justify-content:center;aspect-ratio:1/1;width:100%;background:var(--canvas);border-radius:8px;border:1px solid transparent;overflow:hidden;padding:9px;transition:box-shadow .12s;}
+.empty-session-card .asset-frame {background:var(--subtle);border:1px dashed var(--line-strong);}
+.session-placeholder {display:grid;justify-items:center;gap:8px;color:var(--text-3);font-size:var(--font-size-min);}
+.session-placeholder svg {width:36px;height:36px;stroke-width:1.25;}
 .image-surface {width:100%;height:100%;min-width:0;min-height:0;display:grid;place-items:center;container-type:size;}
 .image-surface>img {width:min(100cqw,calc(100cqh * var(--image-ratio)));height:min(100cqh,calc(100cqw / var(--image-ratio)));max-width:100%;max-height:100%;}
 /* Keep each square at 8 screen pixels, including when the lightbox scales the image. */
@@ -235,6 +238,7 @@ kbd {font:var(--font-size-min) 'Segoe UI',sans-serif;color:var(--text-3);border:
 .photo-wall .asset-selection-check {z-index:4;}
 .photo-wall .asset-title {position:absolute;bottom:0;left:0;right:0;margin:0;padding:24px 77px 8px 9px;background:linear-gradient(transparent,#000c);color:white;opacity:0;pointer-events:none;transition:opacity .15s;}
 .photo-wall .asset-card:hover .asset-title,.photo-wall .asset-card:focus-within .asset-title {opacity:1;}
+.photo-wall .empty-session-card .asset-title {opacity:1;padding:6px 9px;color:var(--text-2);background:var(--subtle);}
 .photo-wall .version-badge {height:22px;bottom:7px;right:7px;border:0;background:#0009;color:white;z-index:2;}
 .photo-wall .asset-card.has-favorite .version-badge,.photo-wall .asset-card:hover .version-badge,.photo-wall .asset-card:focus-within .version-badge {right:36px;}
 .photo-wall .favorite-button,.photo-wall .wall-favorite-marker {position:absolute;bottom:7px;right:7px;width:22px;height:22px;display:grid;place-items:center;background:#0009;color:white;border-radius:4px;z-index:2;}

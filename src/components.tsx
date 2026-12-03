@@ -4,7 +4,7 @@ import GalleryImportButton from './GalleryImportButton';
 import ImageSurface from './ImageSurface';
 import { AutoSaveInput } from './AutoSaveInput';
 import { assetStackKey } from './assetStacks';
-import type { Asset, PromptLayer } from './types';
+import type { Asset, PromptLayer, Session } from './types';
 import type { Studio } from './useStudio';
 
 export function Modal({ title, children, onClose, className = '' }: { title: string; children: ReactNode; onClose: () => void; className?: string }) {
@@ -16,6 +16,19 @@ export function Modal({ title, children, onClose, className = '' }: { title: str
 }
 export function Empty({ icon, title, description, children }: { icon?: ReactNode; title: string; description: string; children?: ReactNode }) {
   return <div className="empty"><div className="empty-icon">{icon || <ImageIcon />}</div><h3>{title}</h3><p>{description}</p>{children}</div>;
+}
+export function EmptySessionCard({ session, selecting, selected, onSelect }: { session: Session; selecting: boolean; selected: boolean; onSelect: () => void }) {
+  return <article className={`asset-card empty-session-card ${selected ? 'selected' : ''}`}>
+    <button className="asset-main" onClick={onSelect} aria-pressed={selecting ? selected : undefined}
+      aria-label={`${selecting ? '选择会话' : '打开会话'} ${session.title} · 尚未出图${session.discarded ? ' · 已废弃' : ''}`}>
+      <span className="asset-frame">
+        <span className="session-placeholder"><ImageIcon aria-hidden="true" />尚未出图</span>
+        {session.discarded && <span className="discarded-overlay"><span className="discarded-badge"><Ban size={14}/>已废弃</span></span>}
+        {selecting && <span className={`asset-selection-check ${selected ? 'checked' : ''}`} aria-hidden="true">{selected && <Check size={14}/>}</span>}
+      </span>
+      <span className="asset-title" title={session.title}>{session.title}</span>
+    </button>
+  </article>;
 }
 export function AssetCard({ asset, studio, title = asset.title, workspaceName, discarded = studio.document.sessions.some(session => session.id === asset.sessionId && session.discarded), showSubtitle = true, active, selecting = false, wall = false, versions = 1, showFormatBadge = false, pendingThumbnailKey, onSelect, onOpen }: { asset: Asset; studio: Studio; title?: string; workspaceName?: string; discarded?: boolean; showSubtitle?: boolean; active?: boolean; selecting?: boolean; wall?: boolean; versions?: number; showFormatBadge?: boolean; pendingThumbnailKey?: string; onSelect: () => void; onOpen?: () => void }) {
   const format = showFormatBadge ? asset.mime === 'image/gif' ? 'GIF' : asset.mime === 'image/svg+xml' ? 'SVG' : '' : '';
