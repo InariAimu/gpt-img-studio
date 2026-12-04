@@ -1,23 +1,70 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, RefreshCw, Trash2 } from 'lucide-react';
 import { Modal } from './components';
 import type { StudioDocument, WorkspaceDeletePreview } from './types';
 import type { Studio } from './useStudio';
 
-export default function WorkspaceDeleteDialog({studio,workspaceId,initialPreview,onClose,onDeleted}:{studio:Studio;workspaceId:string;initialPreview:WorkspaceDeletePreview;onClose:()=>void;onDeleted:(document:StudioDocument)=>void}) {
-  const [preview,setPreview]=useState<WorkspaceDeletePreview|null>(initialPreview);
-  const [busy,setBusy]=useState(false),[error,setError]=useState('');
-  const workspace=studio.document.workspaces.find(w=>w.id===workspaceId);
-  async function inspect(){setBusy(true);setError('');try{setPreview(await studio.previewDeleteWorkspace(workspaceId));}catch(error){setError(String(error));}finally{setBusy(false);}}
-  async function remove(){if(!preview||busy)return;setBusy(true);setError('');try{onDeleted(await studio.deleteWorkspace(workspaceId,preview.token));}catch(error){setError(String(error));setPreview(null);}finally{setBusy(false);}}
-  return <Modal title="删除工作区" onClose={()=>{if(!busy)onClose();}}><form onSubmit={event=>{event.preventDefault();void remove();}}><div className="modal-content">
-    <div className="move-session-summary"><Trash2/><div><strong>{workspace?.name || '工作区'}</strong><span>删除工作区及其中的创作会话</span></div></div>
-    {preview&&<>
-      <p className="modal-description">此工作区当前有 <strong>{preview.sessionCount} 个会话（Session）</strong>，关联 <strong>{preview.referenceCount} 张参考图</strong>（去重）。是否删除？</p>
-      <p className="delete-session-notice">将删除工作区、其中的全部会话和任务记录，以及 {preview.removedResultCount} 张生成图片。参考图全部保留，可继续从参考图库使用。</p>
-      {preview.preservedResultCount>0&&<p className="delete-session-notice">另有 {preview.preservedResultCount} 张生成图片被其他会话、参考图库或预设使用，将保留为参考素材。</p>}
-      <p className="delete-session-notice">移除的记录和图片会打包送入系统回收站。</p>
-    </>}
-    {error&&<div role="alert"><p className="option-error">{error}</p><button className="button secondary small" type="button" disabled={busy} onClick={()=>void inspect()}><RefreshCw/>重新检查数量</button></div>}
-  </div><footer className="modal-footer"><button className="button secondary" type="button" disabled={busy} onClick={onClose}>取消</button><button className="button danger" type="submit" disabled={!preview||busy}>{busy?<LoaderCircle className="spin"/>:<Trash2/>}{busy?'正在处理':'删除工作区'}</button></footer></form></Modal>;
+export default function WorkspaceDeleteDialog({studio, workspaceId, onClose, onDeleted}: {
+  studio: Studio;
+  workspaceId: string;
+  onClose: () => void;
+  onDeleted: (document: StudioDocument) => void;
+}) {
+  const [preview, setPreview] = useState<WorkspaceDeletePreview | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [name, setName] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const cancel = useRef<HTMLButtonElement>(null);
+  const workspace = studio.document.workspaces.find(w => w.id === workspaceId);
+  const {previewDeleteWorkspace} = studio;
+
+  useEffect(() => {
+    let active = true;
+    previewDeleteWorkspace(workspaceId).then(
+      result => { if (active) setPreview(result); },
+      reason => { if (active) setError(String(reason)); }
+    );
+    return () => { active = false; };
+  }, [workspaceId, previewDeleteWorkspace, attempt]);
+
+  const canDelete = !!workspace && !!preview && !saving && (preview.sessionCount === 0 || name === workspace.name);
+
+  async function remove() {
+    if (!canDelete || !preview) return;
+    setSaving(true);
+    try {
+      onDeleted(await studio.deleteWorkspace(workspaceId, preview.token));
+    } catch (reason) {
+      setError(String(reason));
+      setPreview(null);
+      setName('');
+      setSaving(false);
+    }
+  }
+
+  return <Modal title={`删除整个「${workspace?.name ?? '工作区'}」工作区？`} initialFocus={cancel} onClose={() => { if (!saving) onClose(); }}>
+    <div className="modal-content">
+      {preview ? <>
+        <p className="workspace-delete-impact"><Trash2/><strong>将移除整个工作区、全部 {preview.sessionCount} 个会话和 {preview.removedResultCount} 张生成图。</strong></p>
+        <p className="delete-session-notice">会话的全部版本和任务记录将一并移入系统回收站。关联的 {preview.referenceCount} 张参考图会保留。</p>
+        {preview.preservedResultCount > 0 && <p className="delete-session-notice">另有 {preview.preservedResultCount} 张生成图被其他会话、参考图库或预设使用，会保留为参考素材。</p>}
+        {preview.sessionCount > 0 && <label className="field workspace-name-confirmation">
+          <span className="field-label">输入工作区名称「{workspace?.name}」以确认删除</span>
+          <input value={name} onChange={event => setName(event.target.value)} autoComplete="off" spellCheck={false} disabled={saving}/>
+        </label>}
+      </> : !error && <p role="status" className="delete-session-notice"><LoaderCircle className="spin" size={14}/>正在检查工作区内容…</p>}
+      {error && <div role="alert"><p className="option-error">{error}</p>
+        <button type="button" className="button secondary small" onClick={() => { setError(''); setAttempt(n => n + 1); }}>
+          <RefreshCw/>重新检查数量
+        </button>
+      </div>}
+    </div>
+    <footer className="modal-footer">
+      <button ref={cancel} type="button" className="button secondary" disabled={saving} onClick={onClose}>取消</button>
+      <button type="button" className="button danger" disabled={!canDelete} onClick={() => void remove()}>
+        {saving ? <LoaderCircle className="spin"/> : <Trash2/>}{saving ? '正在删除' : '删除整个工作区'}
+      </button>
+    </footer>
+  </Modal>;
 }

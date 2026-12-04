@@ -895,6 +895,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../output/workspace-delete/tests").join(id());
         let store = Store::open(root).unwrap();
         store.change(|doc| { *doc = crate::workspace_delete::tests::document(); Ok(()) }).unwrap();
+        crate::sketch_library::migrate(&store).unwrap();
         for path in ["assets/out1.png","thumbnails/out1.webp","assets/out2.png","assets/private.png","assets/global.png","assets/sharedout.png","assets/other.png"] {
             fs::write(store.root.join(path), path.as_bytes()).unwrap();
         }
@@ -904,6 +905,7 @@ mod tests {
         let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../output/workspace-batch/tests").join(id());
         let store=Store::open(root).unwrap();
         store.change(|doc| { *doc=crate::workspace_delete::tests::document(); Ok(()) }).unwrap();
+        crate::sketch_library::migrate(&store).unwrap();
         for path in ["assets/out1.png","thumbnails/out1.webp","assets/out2.png","assets/private.png","assets/global.png","assets/sharedout.png","assets/other.png"] { fs::write(store.root.join(path),path.as_bytes()).unwrap(); }
         store
     }

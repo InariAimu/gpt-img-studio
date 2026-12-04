@@ -628,6 +628,15 @@ kbd {font:var(--font-size-min) 'Segoe UI',sans-serif;color:var(--text-3);border:
 .move-session-summary strong {display:block;font-size:var(--font-size-med);font-weight:500;overflow-wrap:anywhere;}
 .move-session-summary span {display:block;font-size:var(--font-size-min);color:var(--text-3);margin-top:5px;}
 .move-session-description {font-size:var(--font-size-min);color:var(--text-3);line-height:1.9;margin-top:13px;}
+.workspace-actions {position:relative;}
+.workspace-actions-panel {position:absolute;right:0;top:calc(100% + 4px);z-index:10;display:grid;min-width:max-content;padding:4px;background:var(--card);border:1px solid var(--line-strong);border-radius:8px;box-shadow:var(--shadow);}
+.workspace-actions-panel .button {justify-content:flex-start;}
+.button.danger-text {background:transparent;color:var(--danger);}
+.button.danger-text:hover:not(:disabled) {background:var(--danger-soft);}
+.workspace-delete-impact {display:flex;align-items:baseline;gap:10px;padding:12px;border-radius:7px;background:var(--danger-soft);line-height:1.6;}
+.workspace-delete-impact svg {align-self:flex-start;width:17px;height:17px;margin-top:3px;flex:none;color:var(--danger);}
+.workspace-name-confirmation {margin-top:20px;}
+.workspace-name-confirmation .field-label,.modal-heading h2 {overflow-wrap:anywhere;}
 .button.danger {background:var(--danger);color:var(--bg);}
 .session-delete-button:hover:not(:disabled) {color:var(--danger);background:var(--danger-soft);}
 .delete-session-notice {display:flex;align-items:flex-start;gap:6px;color:var(--text-3);font-size:var(--font-size-min);line-height:1.9;margin-top:12px;}
