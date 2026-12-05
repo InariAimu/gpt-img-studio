@@ -15,7 +15,7 @@ export default function BatchSessionDialog({studio,workspaceId,sessionIds,operat
   const workspaceName=studio.document.workspaces.find(w=>w.id===workspaceId)?.name;
   const destinations=studio.document.workspaces.filter(w=>w.id!==workspaceId);
   const images=studio.document.assets.filter(a=>sessionIds.includes(a.sessionId)&&!a.demo&&a.model!=='本地导入'&&!a.referenceOnly).length;
-  const busy=studio.document.jobs.some(j=>j.status==='running')||studio.document.sessions.some(s=>s.titleStatus==='pending');
+  const busy=studio.runningJobCount > 0||studio.document.sessions.some(s=>s.titleStatus==='pending');
   async function inspect(){setLoading(true);setError('');setPreview(null);try{setPreview(await studio.previewDeleteSessions(workspaceId,sessionIds));}catch(error){setError(String(error));}finally{setLoading(false);}}
   useEffect(()=>{if(deleting)void inspect();},[workspaceId,sessionIds,deleting]);
   async function submit(){

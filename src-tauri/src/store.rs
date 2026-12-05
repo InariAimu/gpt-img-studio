@@ -77,6 +77,7 @@ impl Store {
                 params![SEED],
             )
             .map_err(|e| e.to_string())?;
+        crate::task_history::init(&connection).map_err(|e| e.to_string())?;
         let store = Self {
             root,
             connection: Mutex::new(connection),
@@ -84,12 +85,12 @@ impl Store {
             relocating: AtomicBool::new(false),
             operations: AtomicUsize::new(0),
         };
-        let doc = store.read()?;
+        let doc = crate::task_history::read_active_document(&store)?;
         if doc["schemaVersion"] != 1 {
             return Err("此图库的数据版本暂不受支持，请使用更新的应用版本".into());
         }
         crate::sketch_library::migrate(&store)?;
-        crate::session_delete::recover(&store.root, &doc)?;
+        crate::session_delete::recover(&store)?;
         Ok(store)
     }
     pub fn operation(&self) -> Result<OperationGuard<'_>> {
@@ -141,7 +142,7 @@ impl Store {
         }
     }
     pub fn recover_interrupted(&self) -> Result<()> {
-        let saved = self.read()?;
+        let saved = crate::task_history::read_active_document(self)?;
         if saved["jobs"]
             .as_array()
             .is_some_and(|jobs| jobs.iter().any(|j| j["status"] == "running"))
@@ -220,7 +221,16 @@ impl Store {
         self.delete_recycling(|doc| crate::workspace_delete::apply(doc, workspace_id, token), |before, after| crate::session_delete::Archive::stage_workspace(&self.root, before, after, workspace_id), recycle)
     }
     fn delete_recycling(&self, apply: impl FnOnce(&mut Value) -> Result<()>, stage: impl FnOnce(&Value, &Value) -> Result<crate::session_delete::Archive>, recycle: impl FnOnce(&Path) -> Result<()>) -> Result<Value> {
-        self.reserve_idle(false)?;
+        self.archive_change(false, apply, |before,after,_| stage(before,after), recycle)
+    }
+    pub(crate) fn convert_recycling(&self, asset_id: &str, apply: impl FnOnce(&mut Value) -> Result<()>) -> Result<Value> {
+        self.archive_change(true, apply, |before, after, db| {
+            let protected = crate::gallery_import::unfinished_files(db)?;
+            crate::session_delete::Archive::stage_conversion(&self.root, before, after, asset_id, &protected)
+        }, crate::recycle::directory)
+    }
+    fn archive_change(&self, include_queue: bool, apply: impl FnOnce(&mut Value) -> Result<()>, stage: impl FnOnce(&Value, &Value, &Connection) -> Result<crate::session_delete::Archive>, recycle: impl FnOnce(&Path) -> Result<()>) -> Result<Value> {
+        self.reserve_idle(include_queue)?;
         let _guard = IdleWriteGuard(self);
         let connection = self.connection.lock().map_err(|_| "图库正在恢复，请重启应用")?;
         let saved: String = connection.query_row("SELECT document FROM studio_state WHERE id=1", [], |row| row.get(0)).map_err(|e|e.to_string())?;
@@ -229,7 +239,7 @@ impl Store {
         apply(&mut after)?;
         after["revision"] = json!(before["revision"].as_u64().unwrap_or(0) + 1);
         let serialized = serde_json::to_string(&after).map_err(|e|e.to_string())?;
-        let archive = stage(&before, &after)?;
+        let archive = stage(&before, &after, &connection)?;
         if let Err(error) = connection.execute("UPDATE studio_state SET document=?1 WHERE id=1", params![serialized]) {
             archive.restore()?;
             return Err(format!("删除未保存，图片已恢复：{error}；恢复材料：{}", archive.path.display()));
@@ -425,7 +435,7 @@ impl Store {
         }
         let (width, height) = decoded.dimensions();
         Ok(
-            json!({"id":hash,"title":name,"path":relative,"thumbnailPath":thumbnail,"mime":mime,"width":width,"height":height,"createdAt":now(),"workspaceId":"","sessionId":"","originalPrompt":"","submittedPrompt":"","referenceIds":[],"model":"本地导入","size":format!("{width}x{height}"),"quality":"original","groupId":hash,"favorite":false,"isReference":false,"demo":false}),
+            json!({"id":hash,"title":name,"path":relative,"thumbnailPath":thumbnail,"fileSizeBytes":bytes.len(),"mime":mime,"width":width,"height":height,"createdAt":now(),"workspaceId":"","sessionId":"","originalPrompt":"","submittedPrompt":"","referenceIds":[],"model":"本地导入","size":format!("{width}x{height}"),"quality":"original","groupId":hash,"favorite":false,"isReference":false,"demo":false}),
         )
     }
     pub fn save_svg(&self, bytes: &[u8], name: &str) -> Result<Value> {
@@ -445,7 +455,7 @@ impl Store {
         if !self.root.join(&thumbnail).exists() {
             fs::write(self.root.join(&thumbnail), preview).map_err(|e| format!("无法保存 SVG 预览：{e}"))?;
         }
-        Ok(json!({"id":hash,"title":name,"path":relative,"thumbnailPath":thumbnail,"mime":"image/svg+xml","width":width,"height":height,"createdAt":now(),"workspaceId":"","sessionId":"","originalPrompt":"","submittedPrompt":"","referenceIds":[],"model":"本地导入","size":format!("{width}x{height}"),"quality":"original","groupId":hash,"favorite":false,"isReference":false,"demo":false}))
+        Ok(json!({"id":hash,"title":name,"path":relative,"thumbnailPath":thumbnail,"fileSizeBytes":bytes.len(),"mime":"image/svg+xml","width":width,"height":height,"createdAt":now(),"workspaceId":"","sessionId":"","originalPrompt":"","submittedPrompt":"","referenceIds":[],"model":"本地导入","size":format!("{width}x{height}"),"quality":"original","groupId":hash,"favorite":false,"isReference":false,"demo":false}))
     }
     pub fn ensure_svg_preview(&self, asset: &Value) -> Result<String> {
         let path = self.asset_path(asset)?;
@@ -483,7 +493,21 @@ pub fn insert_imports(
     assets: Vec<Value>,
     session_id: Option<&str>,
 ) -> Result<Vec<String>> {
-    let ids: Vec<String> = assets.iter().map(|a| text(a, "id").to_owned()).collect();
+    let mut imports=assets;
+    let records=doc["assets"].as_array().ok_or("图片列表无效")?;
+    let mut collisions=std::collections::HashMap::new();
+    for asset in &mut imports {
+        // Imported IDs normally equal the content hash. Conversion preserves the asset ID.
+        if records.iter().any(|a| a["id"]==asset["id"] && a["path"]!=asset["path"]) {
+            let path=text(asset,"path");
+            let replacement=collisions.entry(path.to_owned()).or_insert_with(|| {
+                records.iter().find(|a| text(a,"path")==path && text(a,"sessionId").is_empty())
+                    .map(|a|text(a,"id").to_owned()).unwrap_or_else(id)
+            });
+            asset["id"]=json!(replacement);
+        }
+    }
+    let ids: Vec<_>=imports.iter().map(|a|text(a,"id").to_owned()).collect();
     if let Some(session_id) = session_id {
         let session = find(doc, "sessions", session_id)?;
         let mut references = session["referenceIds"]
@@ -503,17 +527,11 @@ pub fn insert_imports(
             .find(|s| text(s, "id") == session_id)
             .ok_or("会话不存在")?["referenceIds"] = json!(references);
     }
-    for asset in assets {
-        if let Some(existing) = list_mut(doc, "assets")?
-            .iter_mut()
-            .find(|a| a["id"] == asset["id"])
-        {
-            if asset["isReference"] == true {
-                existing["isReference"] = json!(true);
-            }
-        } else {
-            list_mut(doc, "assets")?.insert(0, asset);
-        }
+    let records=list_mut(doc,"assets")?;
+    for asset in imports {
+        if let Some(existing)=records.iter_mut().find(|a|a["id"]==asset["id"]) {
+            if asset["isReference"]==true { existing["isReference"]=json!(true); }
+        } else { records.insert(0,asset); }
     }
     Ok(ids)
 }

@@ -1,8 +1,10 @@
 import { OptionSelect } from './OptionSelect';
+import { invoke } from '@tauri-apps/api/core';
 import SessionDiscardButton from './SessionDiscardButton';
 import SessionRollbackDialog from './SessionRollbackDialog';
 import ErrorDetails from './ErrorDetails';
-import { errorSummary } from './apiErrors';
+import { canRetryGeneration, errorSummary } from './apiErrors';
+import { generationOptions, jobGenerationInput } from './generationInputs';
 import ReferencePicker from './ReferencePicker';
 import UserMessage from './UserMessage';
 import ImageSurface from './ImageSurface';
@@ -74,7 +76,8 @@ export default function Workspace({ studio, session, onWorkspace, onOpen, onBran
   const [refining, setRefining] = useState(false);
   const [structuring, setStructuring] = useState(false);
   const [candidate, setCandidate] = useState<{ prompt: string; model: string; source: string } | null>(null);
-  const [generating, setGenerating] = useState(false);
+  const [submission, setSubmission] = useState<'draft' | 'retry' | null>(null);
+  const generating = submission !== null;
   const [rollback, setRollback] = useState<{ assetId: string; round: number } | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const threadRef = useRef<HTMLDivElement>(null);
@@ -83,7 +86,19 @@ export default function Workspace({ studio, session, onWorkspace, onOpen, onBran
   editorBusy.current=pasting||refining||structuring||generating;
   latest.current = { draft, original, referenceIds, context, size, quality, complexity, moderation, background, outputFormat, outputCompression, imageCount, frameCount, frameDurationMs, imageSelection };
   const sessionAssets = useMemo(() => studio.document.assets.filter(a => a.sessionId === session.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt)), [studio.document.assets, session.id]);
-  const sessionJobs = useMemo(() => studio.document.jobs.filter(job => job.sessionId === session.id).sort(compareTurns), [studio.document.jobs, session.id]);
+  const [history, setHistory] = useState<Job[]>([]);
+  useEffect(() => {
+    if (!desktop) return;
+    let current = true;
+    void invoke<Job[]>('session_jobs', {sessionId: session.id})
+      .then(jobs => { if (current) setHistory(jobs); })
+      .catch(error => { if (current) studio.report(error); });
+    return () => { current = false; };
+  }, [session.id, studio.document.revision, studio.report]);
+  const sessionJobs = useMemo(() => {
+    if (!desktop) return studio.document.jobs.filter(job => job.sessionId === session.id).sort(compareTurns);
+    return history;
+  }, [studio.document.jobs, session.id, history]);
   const turns = useMemo(() => completedTurns(sessionAssets, sessionJobs), [sessionAssets, sessionJobs]);
   const referenceAssets = referenceIds.map(id => studio.document.assets.find(a => a.id === id)).filter((a): a is Asset => !!a);
   const runningJob = sessionJobs.find(job => job.status === 'running');
@@ -136,10 +151,10 @@ export default function Workspace({ studio, session, onWorkspace, onOpen, onBran
   }, [model]);
   useEffect(() => { const el=textareaRef.current; if (el) { el.style.height='auto'; el.style.height=`${Math.min(el.scrollHeight,160)}px`; } }, [draft]);
   useEffect(() => {
-    if (!generating || !runningJob) return;
+    if (submission !== 'draft' || !runningJob) return;
     setDraft(''); setOriginal(''); setReferenceIds([]); setCandidate(null);
     latest.current = { ...latest.current, draft:'', original:'', referenceIds:[] };
-  }, [generating, runningJob?.id]);
+  }, [submission, runningJob?.id]);
   useEffect(() => {
     if (!optionsOpen) return;
     const dismiss=(event: PointerEvent) => {
@@ -266,13 +281,45 @@ export default function Workspace({ studio, session, onWorkspace, onOpen, onBran
     if (formatError || frameError || (supportsImageControls && compressible && compressionError)) { studio.notify(formatError || frameError || compressionError,true); return; }
     if (!draft.trim()) { studio.notify('先写下你想生成或修改的内容'); return; }
     if (!hasImageKey) { studio.notify('请先在设置中配置生成服务和 API Key'); onSettings(); return; }
-    setGenerating(true);
+    setSubmission('draft');
     try {
       const effectiveContext = outputFormat==='svg' ? 'new' : canContinue ? context : 'new';
       await studio.mutate({ type: 'update_session', id: session.id, draft, originalPrompt: original || draft, referenceIds, contextMode: effectiveContext, size, quality, complexity, moderation, background, outputFormat, outputCompression, imageCount, frameCount, frameDurationMs, imageSelection });
-      await studio.generate({ sessionId: session.id, prompt: draft, originalPrompt: original || draft, referenceIds, size, quality, complexity:supportsComplexity?complexity:undefined, moderation:supportsImageControls?moderation:undefined, background:supportsImageControls?background:undefined, outputFormat:supportsImageControls?outputFormat:undefined, outputCompression:supportsImageControls&&compressible&&outputCompression!==''?Number(outputCompression):undefined, imageCount:settings.generation.apiMode==='images'?(outputFormat==='svg'?1:Number(imageCount)):undefined, frameCount:outputFormat==='gif'?Number(frameCount):undefined, frameDurationMs:outputFormat==='gif'?Number(frameDurationMs):undefined, contextMode: effectiveContext, imageSelection:connection.selection });
+      await studio.generate({ ...generationOptions({size, quality, complexity, moderation, background, outputFormat, outputCompression, imageCount, frameCount, frameDurationMs}, model, settings.generation.apiMode), sessionId: session.id, prompt: draft, originalPrompt: original || draft, referenceIds, contextMode: effectiveContext, imageSelection:connection.selection });
       setView('conversation'); if (studio.document.settings.generation.apiMode === 'responses' && outputFormat!=='svg') setContext('continue');
-    } catch (error) { studio.report(error); } finally { setGenerating(false); }
+    } catch (error) { studio.report(error); } finally { setSubmission(null); }
+  }
+  const failedInput = failedJob && jobGenerationInput(failedJob, session, settings.modelAssignments.image, settings.generation.apiMode);
+  const retryAvailable = !!failedJob && canRetryGeneration(failedJob.status, failedJob.error);
+  async function retry() {
+    if (!retryAvailable || !failedInput || !failedJob || generating || runningJob) return;
+    setSubmission('retry');
+    try {
+      await studio.generate(failedInput, failedJob.id);
+    } catch (error) { studio.report(error); } finally { setSubmission(null); }
+  }
+  function editFailedInput() {
+    if (!failedInput) return;
+    setDraft(failedInput.prompt);
+    setOriginal(failedInput.originalPrompt);
+    setReferenceIds(failedInput.referenceIds);
+    setContext(failedInput.contextMode);
+    setImageSelection(failedInput.imageSelection ?? null);
+    setSize(failedInput.size);
+    setCustomSize(![...standardSizes, ...extendedSizes].some(option => option.value === failedInput.size));
+    const [width, height] = failedInput.size.split('x');
+    if (height) { setCustomWidth(width); setCustomHeight(height); }
+    setQuality(failedInput.quality);
+    setComplexity(failedInput.complexity ?? 'auto');
+    setModeration(failedInput.moderation ?? 'auto');
+    setBackground(failedInput.background ?? 'auto');
+    setOutputFormat(failedInput.outputFormat ?? 'png');
+    setOutputCompression(String(failedInput.outputCompression ?? ''));
+    setImageCount(String(failedInput.imageCount ?? 1));
+    setFrameCount(String(failedInput.frameCount ?? 9));
+    setFrameDurationMs(String(failedInput.frameDurationMs ?? 200));
+    setCandidate(null);
+    textareaRef.current?.focus();
   }
   const compared = compareIds.map(id => studio.document.assets.find(a => a.id === id)).filter((a): a is Asset => !!a);
   return <>
@@ -282,7 +329,7 @@ export default function Workspace({ studio, session, onWorkspace, onOpen, onBran
       <section className="workspace-stage" aria-label="会话内容">
         <div className="thread-scroll" ref={threadRef}>
           {view === 'conversation' && <div className="conversation-content">
-            {!sessionAssets.length && !runningJob && <Empty title="从一个想法开始" description="添加参考图，写下 Prompt。生成结果和每一次修改都会留在这里。" icon={<Sparkles />} />}
+            {!sessionAssets.length && !runningJob && !failedJob && <Empty title="从一个想法开始" description="添加参考图，写下 Prompt。生成结果和每一次修改都会留在这里。" icon={<Sparkles />} />}
             {turns.map(({ order, job, assets }, index) => {
               const first = assets[0];
               const round = index + 1;
@@ -306,7 +353,20 @@ export default function Workspace({ studio, session, onWorkspace, onOpen, onBran
               </article>;
             })}
             {runningJob&&<article className="conversation-turn"><div className="turn-heading"><span className="avatar user-avatar">你</span><span>{timeLabel(runningJob.createdAt)}</span><span className="turn-number">正在生成</span></div><UserMessage text={runningJob.originalPrompt||runningJob.prompt} referenceIds={runningJob.referenceIds} assets={studio.document.assets} imageUrl={studio.imageUrl} onOpen={onOpen}/><div className="pending-generation"><LoaderCircle className="spin"/><div>正在生成图片<GenerationElapsed job={runningJob} startedAt={studio.generationStartedAt(runningJob)}/><p>可以切换页面，任务会继续运行。</p></div></div></article>}
-            {failedJob&&<article className="conversation-turn"><div className="turn-heading"><span className="avatar user-avatar">你</span><span>{timeLabel(failedJob.createdAt)}</span><span className="turn-number">未完成</span></div><UserMessage text={failedJob.originalPrompt||failedJob.prompt} referenceIds={failedJob.referenceIds} assets={studio.document.assets} imageUrl={studio.imageUrl} onOpen={onOpen}/><div className="generation-error"><span>最近一次任务未完成</span><ErrorDetails error={failedJob.error || "任务未完成"} /><button className="button secondary small" onClick={() => { setDraft(failedJob.prompt); setOriginal(failedJob.originalPrompt || failedJob.prompt); setReferenceIds(failedJob.referenceIds || []); setContext(failedJob.contextMode || 'new'); if(failedJob.imageSelection)setImageSelection(failedJob.imageSelection); }}>重新载入此任务的输入</button></div></article>}
+            {failedJob && <article className="conversation-turn">
+              <div className="turn-heading"><span className="avatar user-avatar">你</span><span>{timeLabel(failedJob.createdAt)}</span><span className="turn-number">未完成</span></div>
+              <UserMessage text={failedJob.originalPrompt || failedJob.prompt} referenceIds={failedJob.referenceIds} assets={studio.document.assets} imageUrl={studio.imageUrl} onOpen={onOpen}/>
+              <div className="generation-error">
+                <span>最近一次任务未完成</span>
+                <ErrorDetails error={failedJob.error || '任务未完成'} />
+                <div className="generation-error-actions">
+                  {retryAvailable && <button type="button" className="button primary small" disabled={generating || !!runningJob} onClick={() => void retry()}>
+                    {submission === 'retry' ? <LoaderCircle className="spin"/> : <RotateCcw/>}{submission === 'retry' ? '正在重试' : '重试'}
+                  </button>}
+                  <button type="button" className={`button ${retryAvailable ? 'secondary' : 'primary'} small`} disabled={generating || !!runningJob || pasting || refining || structuring} onClick={editFailedInput}>载入并编辑</button>
+                </div>
+              </div>
+            </article>}
           </div>}
           {view === 'results' && <div className="results-grid">{[...sessionAssets].reverse().map(asset => <AssetCard key={asset.id} asset={asset} studio={studio} onSelect={() => onOpen(asset.id)} onOpen={() => onOpen(asset.id)} />)}{!sessionAssets.length && <Empty title="还没有生成结果" description="完成生成后，可以在这里集中浏览作品。" />}</div>}
           {view === 'compare' && <div className="comparison-content"><div className="comparison-title"><h2>并排比较</h2><p>选择两张结果，比较画面与实际提交的 Prompt。</p></div><div className="compare-selectors">{[0, 1].map(index => <label className="field" key={index}><span className="field-label">{index ? 'B · 对照结果' : 'A · 基准结果'}</span><OptionSelect value={compareIds[index] || ''} onValueChange={value=> setCompareIds(current => { const next = [...current]; next[index] = value; return next; })}><option value="">选择图片</option>{studio.document.assets.filter(a => a.workspaceId === session.workspaceId).map(asset => <option key={asset.id} value={asset.id}>{asset.title} · {timeLabel(asset.createdAt)}</option>)}</OptionSelect></label>)}</div><div className="comparison-grid">{[0, 1].map(index => { const asset = compared[index]; return asset ? <article key={index}><button className="compare-image" aria-label={`放大对比图片 ${index ? 'B' : 'A'}`} onClick={() => onOpen(asset.id)}><img src={studio.imageUrl(asset)} alt={asset.title} /></button><div className="compare-caption"><strong>{index ? 'B' : 'A'} · {asset.title}</strong><span>{asset.width} × {asset.height}</span></div><PromptDetails key={asset.id} asset={asset} studio={studio} compact /></article> : <div className="compare-empty" key={index}>选择一张图片</div>; })}</div></div>}

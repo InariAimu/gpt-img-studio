@@ -1,4 +1,5 @@
 mod api_error;
+mod conversion;
 mod network;
 mod provider;
 mod providers;
@@ -9,6 +10,7 @@ mod workspace_delete;
 mod recycle;
 mod storage;
 mod taskbar;
+mod task_history;
 mod store;
 mod usage;
 mod sync;
@@ -35,6 +37,7 @@ use tauri::{Emitter, Manager, State};
 
 fn changed(app: &tauri::AppHandle, document: Value) -> Value {
     taskbar::sync(app, &document);
+    let document = task_history::ui_document(document);
     let _ = app.emit("studio:changed", &document);
     document
 }
@@ -49,7 +52,7 @@ fn storage_base(app: &tauri::AppHandle) -> Result<PathBuf> {
     app.path().app_data_dir().map_err(|error| error.to_string())
 }
 fn bootstrap_value(app: &tauri::AppHandle, store: &Store) -> Result<Value> {
-    let document = store.read()?;
+    let document = task_history::ui_document(task_history::read_active_document(store)?);
     let settings = &document["settings"];
     let has_image_key = provider::has_role_key(settings, "image");
     let has_refine_key = provider::has_role_key(settings, "refine");
@@ -78,7 +81,7 @@ fn bootstrap(app: tauri::AppHandle, store: State<'_, Store>) -> Result<Value> {
 #[tauri::command]
 fn gallery_settings(store: State<'_, Store>) -> Result<Value> { gallery::view(&store) }
 #[tauri::command]
-fn gallery_tasks(store: State<'_, Store>) -> Result<Value> { gallery_import::view(&store) }
+fn gallery_activity(store: State<'_, Store>) -> Result<Value> { gallery_import::activity(&store) }
 #[tauri::command]
 fn enqueue_gallery_import(app: tauri::AppHandle, asset_ids: Vec<String>) -> Result<Value> { gallery_import::enqueue(&app,asset_ids) }
 #[tauri::command]
@@ -132,7 +135,7 @@ fn preview_session_delete(store: State<'_, Store>, session_id: String) -> Result
 fn delete_session(app: tauri::AppHandle, store: State<'_, Store>, session_id: String, reference_ids: Vec<String>, token: String) -> Result<Value> {
     let result = store.delete_session(&session_id, &reference_ids, &token);
     if let Ok(document) = store.read() { changed(&app, document); }
-    result
+    result.map(task_history::ui_document)
 }
 #[tauri::command]
 fn preview_session_rollback(store: State<'_, Store>, session_id: String, asset_id: String) -> Result<session_rollback::Preview> {
@@ -142,7 +145,7 @@ fn preview_session_rollback(store: State<'_, Store>, session_id: String, asset_i
 fn rollback_session(app: tauri::AppHandle, store: State<'_, Store>, session_id: String, asset_id: String, token: String) -> Result<Value> {
     let result = store.rollback_session(&session_id, &asset_id, &token);
     if let Ok(document) = store.read() { changed(&app, document); }
-    result
+    result.map(task_history::ui_document)
 }
 #[tauri::command]
 fn preview_workspace_delete(store: State<'_, Store>, workspace_id: String) -> Result<workspace_delete::Preview> {
@@ -152,7 +155,7 @@ fn preview_workspace_delete(store: State<'_, Store>, workspace_id: String) -> Re
 fn delete_workspace(app: tauri::AppHandle, store: State<'_, Store>, workspace_id: String, token: String) -> Result<Value> {
     let result = store.delete_workspace(&workspace_id, &token);
     if let Ok(document) = store.read() { changed(&app, document); }
-    result
+    result.map(task_history::ui_document)
 }
 #[tauri::command]
 fn preview_sessions_delete(store: State<'_, Store>, workspace_id: String, session_ids: Vec<String>) -> Result<workspace_delete::Preview> {
@@ -162,7 +165,7 @@ fn preview_sessions_delete(store: State<'_, Store>, workspace_id: String, sessio
 fn delete_sessions(app: tauri::AppHandle, store: State<'_, Store>, workspace_id: String, session_ids: Vec<String>, token: String) -> Result<Value> {
     let result = store.delete_sessions(&workspace_id, &session_ids, &token);
     if let Ok(document) = store.read() { changed(&app, document); }
-    result
+    result.map(task_history::ui_document)
 }
 #[tauri::command]
 fn save_settings(
@@ -280,14 +283,10 @@ async fn import_assets(
         })
         .await
         .map_err(|e| e.to_string())??;
-    let ids: Vec<String> = imported
-        .0
-        .iter()
-        .map(|a| text(a, "id").to_owned())
-        .collect();
-    let count = ids.len();
+    let count = imported.0.len();
+    let mut ids = Vec::new();
     let document = store.change(|doc| {
-        insert_imports(doc, imported.0, attachment_session.as_deref())?;
+        ids = insert_imports(doc, imported.0, attachment_session.as_deref())?;
         Ok(())
     })?;
     Ok(json!({"document":changed(&app,document),"assetIds":ids,"count":count,"errors":imported.1}))
@@ -360,7 +359,7 @@ async fn run_naming(app: tauri::AppHandle, session_id: String, automatic: bool) 
     let session = find(&initial, "sessions", &session_id)?;
     if automatic && (!needs_auto_name(session) || initial["settings"]["autoNameSessions"] == false)
     {
-        return Ok(initial);
+        return Ok(task_history::ui_document(initial));
     }
     if session["titleStatus"] == "pending" {
         return Err("此会话正在命名，请稍候".into());
@@ -445,12 +444,14 @@ async fn generate(
     app: tauri::AppHandle,
     store: State<'_, Store>,
     request: GenerationRequest,
+    retry_of: Option<String>,
+    job_id: Option<String>,
 ) -> Result<Value> {
-    run_generation(&app, &store, request, None).await
+    let job_id = job_id.unwrap_or_else(id);
+    run_generation(&app, &store, request, None, &job_id, retry_of.as_deref()).await
 }
 
 struct QueuedGeneration<'a> {
-    job_id: &'a str,
     workspace_id: &'a str,
     title: &'a str,
     config: &'a mcp_queue::GenerationConfig,
@@ -461,9 +462,25 @@ async fn run_generation(
     store: &Store,
     request: GenerationRequest,
     queued: Option<QueuedGeneration<'_>>,
+    job_id: &str,
+    retry_of: Option<&str>,
 ) -> Result<Value> {
     let _operation = store.operation()?;
     let mut initial = store.read()?;
+    if let Some(source_id) = retry_of {
+        let source = find(&initial, "jobs", source_id)?;
+        if source["sessionId"] != request.session_id || !matches!(text(source, "status"), "failed" | "interrupted") {
+            return Err("只能重试当前会话中未完成的任务".into());
+        }
+        let api_mode = source["apiMode"].clone();
+        let main_selection = source["mainSelection"].clone();
+        if !api_mode.is_null() {
+            initial["settings"]["generation"]["apiMode"] = api_mode;
+        }
+        if !main_selection.is_null() {
+            initial["settings"]["modelAssignments"]["imageMain"] = main_selection;
+        }
+    }
     let new_session = if let Some(queued) = &queued {
         find(&initial, "workspaces", queued.workspace_id)?;
         initial["settings"] = queued.config.resolve(&initial["settings"])?;
@@ -494,14 +511,35 @@ async fn run_generation(
         }
     }
     let previous_response_id = provider::previous_response_id(&initial, &request)?;
-    let job_id = queued.as_ref().map_or_else(id, |item| item.job_id.to_owned());
-    let job = json!({"id":job_id,"sessionId":request.session_id,"prompt":request.prompt,"originalPrompt":request.original_prompt,"referenceIds":request.reference_ids,"contextMode":request.context_mode,"previousResponseId":previous_response_id,"imageSelection":initial["settings"]["modelAssignments"]["image"],"status":"running","createdAt":now(),"assetIds":[]});
+    if let Some(source_id) = retry_of {
+        let source = find(&initial, "jobs", source_id)?;
+        if source["previousResponseId"].as_str() != previous_response_id.as_deref() {
+            return Err("此任务的接续上下文已改变，请载入并编辑后再提交".into());
+        }
+    }
+    let options = json!({
+        "size":request.size,"quality":request.quality,"complexity":request.complexity,
+        "moderation":request.moderation,"background":request.background,"outputFormat":request.output_format,
+        "outputCompression":request.output_compression,"imageCount":request.image_count,
+        "frameCount":request.frame_count,"frameDurationMs":request.frame_duration_ms
+    });
+    let mut job = json!({"id":job_id,"sessionId":request.session_id,"prompt":request.prompt,"originalPrompt":request.original_prompt,"referenceIds":request.reference_ids,"contextMode":request.context_mode,"previousResponseId":previous_response_id,"imageSelection":initial["settings"]["modelAssignments"]["image"],"generationOptions":options,"apiMode":initial["settings"]["generation"]["apiMode"],"status":"running","createdAt":now(),"assetIds":[]});
+    if job["apiMode"] == "responses" {
+        job["mainSelection"] = initial["settings"]["modelAssignments"]["imageMain"].clone();
+    }
     changed(
         app,
         store.change(|doc| {
             let jobs = list_mut(doc, "jobs")?;
             if jobs.iter().any(|j| j["id"] == job_id || (j["status"] == "running" && j["sessionId"] == request.session_id)) {
                 return Err("此任务已提交，或当前会话还有任务运行".into());
+            }
+            if let Some(source_id) = retry_of {
+                let latest = jobs.iter().filter(|j| j["sessionId"] == request.session_id)
+                    .max_by_key(|j| (text(j, "createdAt"), text(j, "id")));
+                if latest.is_none_or(|j| j["id"] != source_id || !matches!(text(j, "status"), "failed" | "interrupted")) {
+                    return Err("会话已有更新，请查看最新任务".into());
+                }
             }
             jobs.insert(0, job);
             if let Some(session) = new_session {
@@ -513,9 +551,11 @@ async fn run_generation(
                 .iter_mut()
                 .find(|s| text(s, "id") == request.session_id)
                 .ok_or("会话不存在")?;
-            session["draft"] = json!("");
-            session["originalPrompt"] = json!("");
-            session["referenceIds"] = json!([]);
+            if retry_of.is_none() {
+                session["draft"] = json!("");
+                session["originalPrompt"] = json!("");
+                session["referenceIds"] = json!([]);
+            }
             Ok(())
         })?,
     );
@@ -624,6 +664,7 @@ async fn run_generation(
         Ok(doc) => {
             let should_name = doc["settings"]["autoNameSessions"] != false
                 && find(&doc, "sessions", &request.session_id).is_ok_and(needs_auto_name);
+            let job = find(&doc, "jobs", job_id)?.clone();
             let doc = changed(app, doc);
             if should_name {
                 let app = app.clone();
@@ -632,7 +673,7 @@ async fn run_generation(
                     let _ = run_naming(app, session_id, true).await;
                 });
             }
-            Ok(doc)
+            Ok(json!({"document":doc,"job":job}))
         }
         Err(error) => {
             let _ = store
@@ -749,7 +790,7 @@ pub fn run() {
             let root = storage::resolve(&location).map_err(std::io::Error::other)?;
             let store = Store::open(root).map_err(std::io::Error::other)?;
             store.init_sync().map_err(std::io::Error::other)?;
-            let saved = store.read().map_err(std::io::Error::other)?;
+            let saved = task_history::read_active_document(&store).map_err(std::io::Error::other)?;
             let mut settings = saved["settings"].clone();
             if providers::migrate(&mut settings).map_err(std::io::Error::other)? {
                 provider::copy_legacy_keys(&saved["settings"], &settings)
@@ -787,7 +828,7 @@ pub fn run() {
             tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?
                 .data_directory(webview_directory)
                 .build()?;
-            let document=app.state::<Store>().read().map_err(std::io::Error::other)?;
+            let document=task_history::read_active_document(&app.state::<Store>()).map_err(std::io::Error::other)?;
             taskbar::initialize(app.handle(),&document);
             mcp::start(app.handle());
             Ok(())
@@ -809,7 +850,10 @@ pub fn run() {
             mcp::mcp_status,
             mcp::set_mcp_enabled,
             gallery_settings,
-            gallery_tasks,
+            gallery_activity,
+            task_history::task_page,
+            task_history::session_jobs,
+            task_history::job_reference_ids,
             enqueue_gallery_import,
             control_gallery_import,
             open_gallery_post,
@@ -838,6 +882,11 @@ pub fn run() {
             import_image_data,
             name_session,
             export_asset,
+            conversion::asset_file_sizes,
+            conversion::inspect_conversion,
+            conversion::conversion_estimates,
+            conversion::conversion_preview,
+            conversion::save_conversion,
             generate,
             refine_prompt,
             can_relocate_data,

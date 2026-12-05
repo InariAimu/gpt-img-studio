@@ -359,18 +359,21 @@ pub struct Archive {
 }
 impl Archive {
     pub fn stage(root: &Path, before: &Value, after: &Value, session_id: &str) -> Result<Self> {
-        Self::stage_scope(root, before, after, "session", session_id)
+        Self::stage_scope(root, before, after, "session", session_id, &HashSet::new())
     }
     pub fn stage_workspace(root: &Path, before: &Value, after: &Value, workspace_id: &str) -> Result<Self> {
-        Self::stage_scope(root, before, after, "workspace", workspace_id)
+        Self::stage_scope(root, before, after, "workspace", workspace_id, &HashSet::new())
     }
     pub fn stage_sessions(root: &Path, before: &Value, after: &Value) -> Result<Self> {
-        Self::stage_scope(root, before, after, "sessions", "")
+        Self::stage_scope(root, before, after, "sessions", "", &HashSet::new())
     }
     pub fn stage_rollback(root: &Path, before: &Value, after: &Value, session_id: &str) -> Result<Self> {
-        Self::stage_scope(root, before, after, "session-tail", session_id)
+        Self::stage_scope(root, before, after, "session-tail", session_id, &HashSet::new())
     }
-    fn stage_scope(root: &Path, before: &Value, after: &Value, scope: &str, target_id: &str) -> Result<Self> {
+    pub fn stage_conversion(root: &Path, before: &Value, after: &Value, asset_id: &str, protected: &HashSet<String>) -> Result<Self> {
+        Self::stage_scope(root,before,after,"conversion",asset_id,protected)
+    }
+    fn stage_scope(root: &Path, before: &Value, after: &Value, scope: &str, target_id: &str, protected: &HashSet<String>) -> Result<Self> {
         let session_ids: HashSet<&str> = before["sessions"].as_array().into_iter().flatten()
             .filter(|s| if scope == "workspace" { text(s,"workspaceId") == target_id } else if scope == "sessions" { find(after,"sessions",text(s,"id")).is_err() } else { text(s,"id") == target_id })
             .map(|s| text(s,"id")).collect();
@@ -413,12 +416,14 @@ impl Archive {
             }
         }
         let mut paths = BTreeSet::new();
-        for asset in &deleted {
+        let retired = before["assets"].as_array().into_iter().flatten().filter(|a|
+            !kept_ids.contains(text(a,"id")) || (scope=="conversion" && find(after,"assets",text(a,"id")).is_ok_and(|new| new["path"]!=a["path"])));
+        for asset in retired {
             if asset["demo"] == true {
                 continue;
             }
             for key in ["path", "thumbnailPath"] {
-                if text(asset, key).is_empty() {
+                if text(asset, key).is_empty() || protected.contains(text(asset,key)) {
                     continue;
                 }
                 let path = safe_path(&root, text(asset, key))?;
@@ -444,6 +449,12 @@ impl Archive {
         if scope == "workspace" || scope == "sessions" {
             manifest["sessions"] = json!(before["sessions"].as_array().into_iter().flatten().filter(|s|session_ids.contains(text(s,"id"))).collect::<Vec<_>>());
             manifest["retainedSessionsBefore"] = json!(before["sessions"].as_array().into_iter().flatten().filter(|s| !session_ids.contains(text(s,"id")) && find(after,"sessions",text(s,"id")).is_ok_and(|b| b != *s)).collect::<Vec<_>>());
+        } else if scope=="conversion" {
+            manifest["source"] = find(before,"assets",target_id)?.clone();
+            for key in ["sessions","jobs","presets"] {
+                manifest[key]=json!(before[key].as_array().into_iter().flatten().filter(|r|
+                    find(after,key,text(r,"id")).is_ok_and(|updated|updated!=*r)).collect::<Vec<_>>());
+            }
         } else { manifest["session"] = find(before,"sessions",target_id)?.clone(); }
         let mut file =
             fs::File::create(path.join("session.json.tmp")).map_err(|e| e.to_string())?;
@@ -493,7 +504,9 @@ impl Archive {
     }
 }
 
-pub fn recover(root: &Path, doc: &Value) -> Result<()> {
+pub fn recover(store: &crate::store::Store) -> Result<()> {
+    let root = &store.root;
+    let mut snapshot = None;
     let pending = root.join("deleted-sessions");
     no_link(&pending)?;
     if !pending.exists() {
@@ -505,7 +518,7 @@ pub fn recover(root: &Path, doc: &Value) -> Result<()> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     for entry in fs::read_dir(&pending).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if !["gpt-img-studio-session-", "gpt-img-studio-workspace-", "gpt-img-studio-sessions-"].iter().any(|prefix| entry.file_name().to_string_lossy().starts_with(prefix))
+        if !["gpt-img-studio-session-", "gpt-img-studio-workspace-", "gpt-img-studio-sessions-", "gpt-img-studio-conversion-"].iter().any(|prefix| entry.file_name().to_string_lossy().starts_with(prefix))
         {
             continue;
         }
@@ -522,7 +535,11 @@ pub fn recover(root: &Path, doc: &Value) -> Result<()> {
         if manifest["version"] != 1 || !manifest["files"].is_array() {
             return Err(format!("删除恢复材料无效：{}", path.display()));
         }
-        let restore = if manifest["scope"] == "session-tail" {
+        let doc = match &snapshot { Some(doc) => doc, None => snapshot.insert(store.read()?) };
+        let restore = if manifest["scope"] == "conversion" {
+            let source=&manifest["source"];
+            find(doc,"assets",text(source,"id")).is_ok_and(|a| a["path"]==source["path"])
+        } else if manifest["scope"] == "session-tail" {
             let mut total = 0;
             let mut present = 0;
             for (field, collection) in [

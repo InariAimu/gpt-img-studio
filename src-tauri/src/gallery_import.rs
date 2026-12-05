@@ -2,7 +2,7 @@
 use crate::{gallery::{self, Config}, network, provider, providers, store::{find, id, now, text, Result, Store}};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{header::{HeaderValue, AUTHORIZATION}, multipart, Client};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -15,14 +15,33 @@ pub struct Runtime { working: AtomicBool }
 pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS gallery_import_tasks (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, data TEXT NOT NULL)").map_err(|e|e.to_string())
 }
-fn tasks(db: &Connection) -> Result<Vec<Value>> {
-    let mut query=db.prepare("SELECT data FROM gallery_import_tasks ORDER BY created_at DESC, id").map_err(|e|e.to_string())?;
+fn tasks(db: &Connection, sql: &str) -> Result<Vec<Value>> {
+    let mut query=db.prepare(sql).map_err(|e|e.to_string())?;
     let rows=query.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
     rows.map(|r|serde_json::from_str(&r.map_err(|e|e.to_string())?).map_err(|e|e.to_string())).collect()
+}
+fn pending_tasks(db: &Connection) -> Result<Vec<Value>> {
+    tasks(db, "SELECT data FROM gallery_import_tasks WHERE json_extract(data,'$.status') IN ('queued','running') ORDER BY created_at DESC, id")
+}
+fn task_by_id(db: &Connection, task_id: &str) -> Result<Value> {
+    let raw: String=db.query_row("SELECT data FROM gallery_import_tasks WHERE id=?1",[task_id],|r|r.get(0))
+        .optional().map_err(|e|e.to_string())?.ok_or("导入任务不存在")?;
+    serde_json::from_str(&raw).map_err(|e|e.to_string())
 }
 fn save(db: &Connection, task: &Value) -> Result<()> {
     db.execute("INSERT INTO gallery_import_tasks VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=excluded.data",[text(task,"id"),text(task,"createdAt"),&task.to_string()]).map_err(|e|e.to_string())?;
     Ok(())
+}
+pub(crate) fn unfinished_files(db: &Connection) -> Result<HashSet<String>> {
+    let mut paths=HashSet::new();
+    for task in tasks(db, "SELECT data FROM gallery_import_tasks WHERE json_extract(data,'$.status') != 'completed'")? {
+        for item in task["items"].as_array().into_iter().flatten().filter(|i| i["status"]!="completed") {
+            for field in ["path","thumbnailPath"] {
+                if let Some(path)=item["asset"][field].as_str() { paths.insert(path.to_owned()); }
+            }
+        }
+    }
+    Ok(paths)
 }
 fn pending(task: &Value) -> bool { matches!(text(task,"status"),"queued"|"running") }
 pub fn has_pending(store: &Store) -> Result<bool> {
@@ -32,8 +51,7 @@ pub fn has_pending(store: &Store) -> Result<bool> {
 }
 pub fn recover(store: &Store) -> Result<()> {
     let db=store.connection.lock().map_err(|e|e.to_string())?;
-    for mut task in tasks(&db)? {
-        if !pending(&task) {continue;}
+    for mut task in pending_tasks(&db)? {
         for item in task["items"].as_array_mut().ok_or("导入任务无效")? {
             if matches!(text(item,"status"),"queued"|"running") {
                 item["status"]=json!("interrupted");
@@ -45,25 +63,33 @@ pub fn recover(store: &Store) -> Result<()> {
     }
     Ok(())
 }
-pub fn view(store: &Store) -> Result<Value> {
-    let values=tasks(&*store.connection.lock().map_err(|e|e.to_string())?)?;
-    Ok(json!(values.iter().map(|t|json!({
+pub(crate) fn task_view(t: &Value) -> Value {
+    json!({
         "id":t["id"],"createdAt":t["createdAt"],"finishedAt":t["finishedAt"],"status":t["status"],
         "destination":t["config"]["apiUrl"],"model":t["settings"]["modelAssignments"]["galleryLabel"]["modelId"],
         "items":t["items"].as_array().into_iter().flatten().map(|i|json!({
             "assetId":i["asset"]["id"],"title":i["title"],"status":i["status"],"stage":i["stage"],
             "error":i["error"],"label":i["label"],"postId":i["postId"],"postUrl":i["postUrl"],"existing":i["existing"]
         })).collect::<Vec<_>>()
-    })).collect::<Vec<_>>()))
+    })
+}
+// Global controls only need the queue count and the IDs of busy images.
+pub fn activity(store: &Store) -> Result<Value> {
+    let db=store.connection.lock().map_err(|e|e.to_string())?;
+    let count: i64 = db.query_row("SELECT count(*) FROM gallery_import_tasks WHERE json_extract(data,'$.status') IN ('queued','running')", [], |r|r.get(0)).map_err(|e|e.to_string())?;
+    let mut query = db.prepare("SELECT DISTINCT json_extract(i.value,'$.asset.id') FROM gallery_import_tasks t, json_each(t.data,'$.items') i
+        WHERE json_extract(t.data,'$.status') IN ('queued','running') AND json_extract(i.value,'$.status') IN ('queued','running')").map_err(|e|e.to_string())?;
+    let ids = query.query_map([], |r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e|e.to_string())?;
+    Ok(json!({"count":count,"assetIds":ids}))
 }
 fn emit(app: &tauri::AppHandle) {
     let store=app.state::<Store>();
-    if let Ok(v)=view(&store) {let _=app.emit("studio:gallery-tasks",v);}
+    if let Ok(v)=activity(&store) {let _=app.emit("studio:gallery-tasks",v);}
     if let Ok(v)=crate::sync::view(&store,&app.state::<crate::sync::Runtime>()) {let _=app.emit("studio:sync",v);}
 }
 fn edit(store: &Store, task_id: &str, change: impl FnOnce(&mut Value)->Result<()>) -> Result<Value> {
     let db=store.connection.lock().map_err(|e|e.to_string())?;
-    let mut task=tasks(&db)?.into_iter().find(|t|text(t,"id")==task_id).ok_or("导入任务不存在")?;
+    let mut task=task_by_id(&db,task_id)?;
     change(&mut task)?; save(&db,&task)?; Ok(task)
 }
 fn checkpoint(app: &tauri::AppHandle, task_id: &str, index: usize, item: &Value) -> Result<()> {
@@ -96,17 +122,17 @@ pub fn enqueue(app: &tauri::AppHandle, asset_ids: Vec<String>) -> Result<Value> 
     let task=json!({"id":id(),"createdAt":now(),"status":"queued","config":config,"settings":settings,"installationId":doc["installationId"],"items":items});
     {
         let db=store.connection.lock().map_err(|e|e.to_string())?;
-        for old in tasks(&db)?.iter().filter(|t|pending(t)&&t["config"]["apiUrl"]==task["config"]["apiUrl"]) {
+        for old in pending_tasks(&db)?.iter().filter(|t|t["config"]["apiUrl"]==task["config"]["apiUrl"]) {
             if old["items"].as_array().into_iter().flatten().any(|i|matches!(text(i,"status"),"queued"|"running")&&seen.contains(text(&i["asset"],"id"))) {return Err("部分图片已在导入队列中，请等待该任务结束".into());}
         }
         save(&db,&task)?;
     }
-    emit(app);kick(app.clone());view(&store)
+    emit(app);kick(app.clone());activity(&store)
 }
 pub fn control(app: &tauri::AppHandle, task_id: &str, action: &str) -> Result<Value> {
     let store=app.state::<Store>();let _op=store.operation()?;
     edit(&store,task_id,|task|control_task(task,action))?;
-    emit(app);kick(app.clone());view(&store)
+    emit(app);kick(app.clone());activity(&store)
 }
 fn control_task(task:&mut Value,action:&str)->Result<()> {
         match action {
@@ -126,7 +152,7 @@ fn control_task(task:&mut Value,action:&str)->Result<()> {
 }
 fn cancelled(store: &Store, task_id: &str) -> Result<bool> {
     let db=store.connection.lock().map_err(|e|e.to_string())?;
-    Ok(tasks(&db)?.iter().find(|t|text(t,"id")==task_id).is_some_and(|t|t["cancelRequested"]==true))
+    db.query_row("SELECT coalesce(json_extract(data,'$.cancelRequested'),0) FROM gallery_import_tasks WHERE id=?1",[task_id],|r|r.get(0)).optional().map(|v|v.unwrap_or(false)).map_err(|e|e.to_string())
 }
 fn finish(task: &mut Value) {
     let items=task["items"].as_array().unwrap();
@@ -142,7 +168,7 @@ fn kick(app: tauri::AppHandle) {
         if let Err(error)=result {
             let store=app.state::<Store>();
             if let Ok(db)=store.connection.lock() {
-                if let Ok(values)=tasks(&db) {for mut task in values.into_iter().filter(pending) {
+                if let Ok(values)=pending_tasks(&db) {for mut task in values {
                     for item in task["items"].as_array_mut().into_iter().flatten() {if matches!(text(item,"status"),"queued"|"running") {item["status"]=json!("failed");item["error"]=json!(error);}}
                     finish(&mut task);let _=save(&db,&task);
                 }}
@@ -159,7 +185,7 @@ async fn worker(app: &tauri::AppHandle) -> Result<()> {
     // Queued records already pause future sync calls; let an existing exchange finish.
     while crate::sync::is_running(&app.state::<crate::sync::Runtime>()) {tokio::time::sleep(Duration::from_millis(250)).await;}
     loop {
-        let next={tasks(&*store.connection.lock().map_err(|e|e.to_string())?)?.into_iter().rev().find(pending)};
+        let next={tasks(&*store.connection.lock().map_err(|e|e.to_string())?, "SELECT data FROM gallery_import_tasks WHERE json_extract(data,'$.status') IN ('queued','running') ORDER BY created_at, id DESC LIMIT 1")?.into_iter().next()};
         let Some(task)=next else {return Ok(());};
         let task_id=text(&task,"id").to_owned();
         edit(&store,&task_id,|t|{t["status"]=json!("running");Ok(())})?;
@@ -300,7 +326,7 @@ async fn import_one(app:&tauri::AppHandle,task:&Value,index:usize,item:&mut Valu
             links.push(json!({"apiUrl":config.api_url,"postId":post_id,"postUrl":post_url,"sha256":sha256,"importedAt":now()}));asset["galleryImports"]=json!(links);
         }Ok(())
     })?;
-    let _=app.emit("studio:changed",document);Ok(())
+    let _=app.emit("studio:changed",crate::task_history::ui_document(document));Ok(())
 }
 
 #[cfg(test)]
@@ -329,11 +355,11 @@ mod tests {
         assert!(store.reserve_relocation().is_err());
         drop(store);
         let store=Store::open(root).unwrap();recover(&store).unwrap();
-        let value=view(&store).unwrap();
-        assert_eq!(value[0]["status"],"interrupted");
-        assert_eq!(value[0]["items"][0]["postId"],42);
-        assert_eq!(value[0]["items"][0]["label"]["tags"],json!(["cat"]));
-        assert_eq!(value[0]["items"][1]["status"],"completed");
+        let value=task_view(&task_by_id(&store.connection.lock().unwrap(),"test").unwrap());
+        assert_eq!(value["status"],"interrupted");
+        assert_eq!(value["items"][0]["postId"],42);
+        assert_eq!(value["items"][0]["label"]["tags"],json!(["cat"]));
+        assert_eq!(value["items"][1]["status"],"completed");
         assert!(!has_pending(&store).unwrap());
         store.reserve_relocation().unwrap();store.cancel_relocation();
     }

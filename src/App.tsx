@@ -6,10 +6,12 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ArrowDownToLine, ArrowUpRight, Check, CircleAlert, CircleCheck, Clock3, Columns3, FolderInput, Heart, History, ImagePlus, Images, Layers, ListChecks, LoaderCircle, Maximize2, Minimize2, Minus, Moon, Pencil, Plus, Search, Settings2, SlidersHorizontal, Sun, Trash2, WandSparkles, X } from 'lucide-react';
 import { AssetCard, AssetInspector, Empty, EmptySessionCard, Modal, timeLabel } from './components';
 import { Lightbox } from './Lightbox';
+import { LibraryStorageSummary } from './AssetFileInfo';
 import { messageReferences } from './messageReferences';
 import { assetStackKey, countAssetStacks, stackAssets } from './assetStacks';
 import { desktop, useStudio, type Studio } from './useStudio';
 import { missingThumbnailKey, useGalleryThumbnails } from './useGalleryThumbnails';
+import ConversionDialog from './ConversionDialog';
 import Workspace from './Workspace';
 import WorkspaceTree from './WorkspaceTree';
 import WorkspaceActions from './WorkspaceActions';
@@ -64,6 +66,7 @@ export default function App() {
   const [taskTab,setTaskTab]=useState<TaskTab>('all');
   const [settingsTab,setSettingsTab]=useState<SettingsTab>('general');
   const doc = studio.document;
+  const conversionAsset=studio.conversionAssetId && doc.assets.find(asset=>asset.id===studio.conversionAssetId);
   const currentWorkspace = doc.workspaces.find(w => w.id === workspaceId) || doc.workspaces[0] || {id:'',name:'',createdAt:''};
   const workspaceGallery=page==='workspace-gallery'&&!!currentWorkspace.id;
   const isImageGallery=page==='gallery'||workspaceGallery;
@@ -82,7 +85,7 @@ export default function App() {
   useEffect(()=>{setSelectedSessions([]);},[query,filter,galleryView.showDiscarded]);
   const selected = doc.assets.find(a => a.id === selectedId);
   const lightbox = doc.assets.find(a => a.id === lightboxId);
-  const running = doc.jobs.filter(j => j.status === 'running').length + studio.galleryTasks.filter(t=>['queued','running'].includes(t.status)).length;
+  const running = studio.runningJobCount + studio.galleryActivity.count;
   const historyReferenceIds = new Set([...doc.sessions.flatMap(s => s.referenceIds), ...doc.assets.flatMap(a => a.referenceIds)]);
 
   useEffect(() => {
@@ -250,7 +253,7 @@ export default function App() {
     </div><div className="sidebar-bottom"><button className={`nav-item ${page === 'settings' ? 'active' : ''}`} onClick={() => setPage('settings')}><Settings2 /><span>设置</span><span className="version-label">v0.1</span></button>
       <div className="sidebar-status" aria-label="图库与保存状态">
         <div className="local-state"><span className={`status-dot ${studio.loadError ? 'error' : ''}`} /><span>{studio.loadError ? '图库载入失败' : desktop ? `本地图库${studio.ready ? '已就绪' : '读取中'}` : '浏览器预览'}</span></div>
-        <div className="sidebar-storage-summary">{desktop && <><span>本地保存</span><span aria-hidden="true">·</span></>}<span>{doc.assets.filter(a => !a.demo).length} 张本地图片</span></div>
+        <LibraryStorageSummary assets={doc.assets} dataDir={studio.dataDir}/>
         <div className="sidebar-save-state">{running ? <button onClick={() => setPage('jobs')}><LoaderCircle className="spin" /><span>{running} 个任务</span></button> : <><Check /><span>{desktop ? '创作记录自动保存' : 'Windows 桌面版可使用全部功能'}</span></>}</div>
       </div>
     </div></aside>
@@ -284,7 +287,8 @@ export default function App() {
     </main>
     {studio.apiError && <Modal title="API 请求未完成" className="api-error-modal" onClose={() => studio.setApiError(null)}><ErrorDetails error={studio.apiError} /></Modal>}
     <div className="toast-container" aria-live="polite">{studio.toasts.map(toast => <div className={`toast ${toast.error ? 'error' : ''}`} key={toast.id}>{toast.error ? <CircleAlert /> : <Check />}<span>{toast.message}</span>{toast.detail && <button className="button ghost small" onClick={() => studio.setApiError(toast.detail!)}>查看详情</button>}</div>)}</div>
-    {lightbox && <Lightbox asset={lightbox} document={lightboxScope===null?doc:{...doc,assets:messageReferences(doc.assets,lightboxScope)}} imageUrl={studio.imageUrl} onClose={()=>{setLightboxId(null);setLightboxScope(null);}} onSelect={setLightboxId} onExport={() => void studio.exportImage(lightbox).catch(studio.report)} />}
+    {lightbox && <Lightbox asset={lightbox} document={lightboxScope===null?doc:{...doc,assets:messageReferences(doc.assets,lightboxScope)}} studio={studio} onClose={()=>{setLightboxId(null);setLightboxScope(null);}} onSelect={setLightboxId} onExport={() => void studio.exportImage(lightbox).catch(studio.report)} />}
+    {conversionAsset && <ConversionDialog key={conversionAsset.id+conversionAsset.path} asset={conversionAsset} studio={studio} onClose={()=>studio.setConversionAssetId(null)}/>}
     {dialog?.kind==='move'&&<SessionMoveDialog studio={studio} sessionId={dialog.sessionId} onClose={()=>setDialog(null)} onMoved={(id,ws)=>{setSessionId(id);setWorkspaceId(ws);setPage('workspace');setDialog(null);}}/>}
     {dialog?.kind==='delete'&&<SessionDeleteDialog studio={studio} sessionId={dialog.sessionId} onClose={()=>setDialog(null)} onDeleted={ws=>{setSessionId('');setWorkspaceId(ws);setSelectedId(null);setPage('workspace-gallery');setDialog(null);}}/>}
     {dialog?.kind==='delete-workspace'&&<WorkspaceDeleteDialog key={dialog.workspaceId} studio={studio} workspaceId={dialog.workspaceId} onClose={()=>setDialog(null)} onDeleted={workspaceDeleted}/>}

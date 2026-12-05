@@ -15,9 +15,9 @@ export default function StorageSettings({ studio }: { studio: Studio }) {
   const destination = directory.trim();
   const changing = desktop && !!studio.dataDir && !!destination && destination !== studio.dataDir;
   const activeTask = studio.settingsSaving || studio.syncBusy || studio.sync?.status.running
-    || studio.document.jobs.some(job => job.status === 'running')
+    || studio.runningJobCount > 0
     || studio.document.sessions.some(session => session.titleStatus === 'pending')
-    || studio.galleryTasks.some(task => task.status === 'queued' || task.status === 'running');
+    || studio.galleryActivity.count > 0;
   const canMove = changing && !relocating && !activeTask && availability === 'ready';
 
   useEffect(() => {

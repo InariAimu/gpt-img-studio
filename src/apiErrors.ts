@@ -9,6 +9,10 @@ export interface ApiErrorInfo {
   param?: string; responseStatus?: string; retryAfter?: string;
 }
 
+function contentRejected(diagnostic: string): boolean {
+  return /content[ _-]?(policy|filter)|moderation[ _-]?(blocked|reject|system)|safety[ _-]?(system|policy|filter|violation)|responsibleaipolicyviolation|["']refusal["']\s*[,}]|安全审核拦截|审核(?:拒绝|未通过)|内容过滤/i.test(diagnostic);
+}
+
 export function apiErrorInfo(error: unknown): ApiErrorInfo | null {
   let value = error instanceof Error ? error.message : error;
   if (typeof value === 'string') {
@@ -22,11 +26,34 @@ export function apiErrorInfo(error: unknown): ApiErrorInfo | null {
     if (v[key] !== undefined && typeof v[key] !== 'string') return null;
   }
   if (v.statusCode != null && typeof v.statusCode !== 'number') return null;
-  return v as unknown as ApiErrorInfo;
+  const info = v as unknown as ApiErrorInfo;
+  // Some compatible services wrap policy rejections in a generic gateway error.
+  if (contentRejected([info.code, info.errorType, info.raw].join(' '))) {
+    return { ...info, message: '请求或生成结果被服务的内容审核拦截', suggestion: '请修改提示词或参考图后再提交。' };
+  }
+  return info;
 }
 
 export function errorSummary(error: unknown): string {
   return apiErrorInfo(error)?.message || (error instanceof Error ? error.message : String(error));
+}
+
+export function canRetryGeneration(status: string, error: unknown): boolean {
+  if (status !== 'failed' && status !== 'interrupted') return false;
+  const info = apiErrorInfo(error);
+  const diagnostic = info ? [info.code, info.errorType, info.message, info.raw].join(' ') : String(error);
+  // Gateways sometimes wrap a policy or quota rejection in a generic 429/5xx.
+  const quota = /insufficient[ _-]quota|(?:spend|usage)[ _-]limit[ _-]exceeded|credit[ _-]balance[ _-]exhausted|额度不足|余额不足/i;
+  if (info?.code === 'refusal' || info?.errorType === 'refusal' || /审核|审查|内容过滤/i.test(diagnostic) || contentRejected(diagnostic) || quota.test(diagnostic)) return false;
+  if (!info) {
+    return status === 'interrupted' || /连接服务或读取响应失败|等待服务响应超时|\b(?:ECONNRESET|ETIMEDOUT|ECONNREFUSED)\b/i.test(diagnostic);
+  }
+  if (info.stage === '下载生成图片' || info.stage === '校验或保存生成图片') return false;
+  if (info.statusCode && info.statusCode >= 400 && info.statusCode < 500 && ![408, 429].includes(info.statusCode)) return false;
+  const code = info.code || info.errorType || '';
+  if (['network_error', 'request_timeout', 'rate_limit_exceeded', 'slow_down', 'server_error', 'server_is_overloaded'].includes(code)) return true;
+  return (!code || code === 'rate_limit_error' || code === 'api_error') &&
+    [408, 429, 500, 502, 503, 504].includes(info.statusCode ?? 0);
 }
 
 export function errorFields(info: ApiErrorInfo): [string, string][] {

@@ -8,7 +8,7 @@ import { waitForGeneratedImages } from './GenerationElapsed';
 import { SYNC_INTERVAL_MS, type SyncView } from './syncState';
 import { apiErrorInfo, errorSummary } from './apiErrors';
 import { browserLibrary, browserCommand } from './sketch/library';
-import type { Asset, Bootstrap, GalleryTask, GenerationRequest, Job, NetworkConfig, NetworkState, RefineResult, SessionDeletePreview, SessionRollbackPreview, WorkspaceDeletePreview, Settings, StudioAction, StudioDocument, UsageSummary } from './types';
+import type { Asset, Bootstrap, GalleryActivity, GenerationRequest, Job, NetworkConfig, NetworkState, RefineResult, SessionDeletePreview, SessionRollbackPreview, WorkspaceDeletePreview, Settings, StudioAction, StudioDocument, UsageSummary } from './types';
 
 export const desktop = isTauri();
 export interface Toast { id: number; message: string; error: boolean; detail?: string }
@@ -30,9 +30,10 @@ export function useStudio() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [mcp, setMcp] = useState<McpStatus>();
   const [mcpBusy, setMcpBusy] = useState(false);
-  const [galleryTasks,setGalleryTasks]=useState<GalleryTask[]>([]);
+  const [conversionAssetId,setConversionAssetId] = useState<string | null>(null);
+  const [galleryActivity,setGalleryActivity]=useState<GalleryActivity>({count:0,assetIds:[]});
   const [galleryDraft,setGalleryDraft]=useState<{assetIds:string[];selectedIds:string[]}|null>(null);
-  const [activeGenerations, setActiveGenerations] = useState<Record<string, { startedAt: number; previousJobs: Set<string> }>>({});
+  const [activeGenerations, setActiveGenerations] = useState<Record<string, { startedAt: number; jobId: string }>>({});
   const syncBusyRef = useRef(false);
   const bootRef = useRef(boot); bootRef.current = boot;
   const committedSettings = useRef(boot.document.settings);
@@ -140,26 +141,28 @@ export function useStudio() {
   useEffect(()=>{
     if(!desktop)return;
     let active=true,dispose:(()=>void)|undefined;
-    void listen<GalleryTask[]>('studio:gallery-tasks',e=>{if(active)setGalleryTasks(e.payload);}).then(fn=>{
+    void listen<GalleryActivity>('studio:gallery-tasks',e=>{if(active)setGalleryActivity(e.payload);}).then(fn=>{
       if(!active){fn();return;}dispose=fn;
-      void invoke<GalleryTask[]>('gallery_tasks').then(v=>{if(active)setGalleryTasks(v);}).catch(error=>notify(String(error),true));
+      void invoke<GalleryActivity>('gallery_activity').then(v=>{if(active)setGalleryActivity(v);}).catch(error=>notify(String(error),true));
     });
     return()=>{active=false;dispose?.();};
   },[notify]);
   const requestGalleryImport=useCallback((assetIds:string[],selectedIds=assetIds)=>setGalleryDraft({assetIds,selectedIds}),[]);
   const enqueueGalleryImport=useCallback(async(assetIds:string[])=>{
     requireDesktop();await settingsWrites.current!.idle();
-    const tasks=await invoke<GalleryTask[]>('enqueue_gallery_import',{assetIds});setGalleryTasks(tasks);
+    const tasks=await invoke<GalleryActivity>('enqueue_gallery_import',{assetIds});setGalleryActivity(tasks);
     notify(`已将 ${assetIds.length} 张图片加入图库导入队列`);
   },[requireDesktop,notify]);
   const controlGalleryImport=useCallback(async(taskId:string,action:'retry'|'cancel')=>{
-    requireDesktop();setGalleryTasks(await invoke<GalleryTask[]>('control_gallery_import',{taskId,action}));
+    requireDesktop();setGalleryActivity(await invoke<GalleryActivity>('control_gallery_import',{taskId,action}));
   },[requireDesktop]);
   const openGalleryPost=useCallback(async(url:string)=>{requireDesktop();await invoke('open_gallery_post',{url});},[requireDesktop]);
   const mutate = useCallback(async (action: StudioAction) => {
     if(!desktop&&action.type==='sketch_action'){const document=await browserCommand('sketch_action',action,bootRef.current.document) as StudioDocument;accept(document);return document;}
     requireDesktop();
-    const document = action.type === 'delete_session'
+    const document = action.type === 'replace_converted'
+      ? await invoke<StudioDocument>('save_conversion', action.args as Record<string,unknown>)
+      : action.type === 'delete_session'
       ? await invoke<StudioDocument>('delete_session', { sessionId: action.id, referenceIds: action.referenceIds, token: action.token })
       : action.type === 'rollback_session'
       ? await invoke<StudioDocument>('rollback_session', { sessionId: action.id, assetId: action.assetId, token: action.token })
@@ -174,6 +177,14 @@ export function useStudio() {
     sessionEditors.current.set(id,execute);
     return ()=>{if(sessionEditors.current.get(id)===execute)sessionEditors.current.delete(id);};
   },[]);
+  const flushSessionEditors = useCallback(async () => {
+    for (const editor of sessionEditors.current.values()) await editor({type:'flush_session'});
+  },[]);
+  const replaceConverted = useCallback(async (args: Record<string,unknown>) => {
+    const action={type:'replace_converted',args:{...args,destination:null}};
+    const editor=sessionEditors.current.values().next().value;
+    return editor ? editor(action) : mutate(action);
+  },[mutate]);
   const moveSession = useCallback(async (id:string,workspaceId:string)=>{
     const action={type:'move_session',id,workspaceId};
     const editor=sessionEditors.current.values().next().value;
@@ -292,30 +303,29 @@ export function useStudio() {
   const generationStartedAt = (job?: Job) => {
     if (!job) return undefined;
     const active = activeGenerations[job.sessionId];
-    return active && !active.previousJobs.has(job.id) ? active.startedAt : undefined;
+    return active?.jobId === job.id ? active.startedAt : undefined;
   };
-  const generate = useCallback(async (request: GenerationRequest) => {
+  const generate = useCallback(async (request: GenerationRequest, retryOf?: string) => {
     requireDesktop();
     await settingsWrites.current!.idle();
-    const previousJobs = new Set(bootRef.current.document.jobs.map(job => job.id));
+    const jobId = crypto.randomUUID();
     const startedAt = Date.now(), started = performance.now();
-    setActiveGenerations(current => ({ ...current, [request.sessionId]: { startedAt, previousJobs } }));
+    setActiveGenerations(current => ({ ...current, [request.sessionId]: { startedAt, jobId } }));
     try {
-      let document = await invoke<StudioDocument>('generate', { request });
+      const result = await invoke<{document: StudioDocument; job: Job}>('generate', { request, retryOf, jobId });
+      let document = result.document;
       accept(document);
-      const job = document.jobs.find(job => job.sessionId === request.sessionId && !previousJobs.has(job.id) && job.status === 'completed');
-      if (job) {
-        try {
-          const assets = job.assetIds.map(id => document.assets.find(asset => asset.id === id));
-          await waitForGeneratedImages(assets.map(asset => asset ? imageUrl(asset) : ''));
-        } catch {
-          notify('生成完成，原图已保存；图片加载失败，请重新打开查看。', true);
-          return document;
-        }
-        const elapsedMs = Math.round(performance.now() - started);
-        try { document = await mutate({ type: 'record_generation_elapsed', id: job.id, elapsedMs }); }
-        catch { notify('图片已生成并显示，但总耗时未能保存。', true); return document; }
+      const job = result.job;
+      try {
+        const assets = job.assetIds.map(id => document.assets.find(asset => asset.id === id));
+        await waitForGeneratedImages(assets.map(asset => asset ? imageUrl(asset) : ''));
+      } catch {
+        notify('生成完成，原图已保存；图片加载失败，请重新打开查看。', true);
+        return document;
       }
+      const elapsedMs = Math.round(performance.now() - started);
+      try { document = await mutate({ type: 'record_generation_elapsed', id: job.id, elapsedMs }); }
+      catch { notify('图片已生成并显示，但总耗时未能保存。', true); return document; }
       notify('生成完成，原图已保存到本地图库');
       return document;
     } finally {
@@ -353,6 +363,7 @@ export function useStudio() {
   const exportUsage = useCallback(async () => { requireDesktop(); const destination=await save({title:'导出用量记录',defaultPath:'image-studio-usage.jsonl',filters:[{name:'JSON Lines',extensions:['jsonl']}]});if(destination){await invoke('export_usage',{destination});notify('用量日志已导出');} },[requireDesktop,notify]);
   const chooseDataDirectory = useCallback(async () => { requireDesktop(); return open({directory:true,multiple:false,title:'选择空的数据目录'}); },[requireDesktop]);
   const relocateData = useCallback(async (destination:string) => { requireDesktop(); await settingsWrites.current!.idle(); await invoke('relocate_data',{destination});notify('正在迁移数据并重启应用…'); },[requireDesktop,notify]);
-  return { ...boot, accept, registerSketchEditor, flushSketchEditors, apiError, setApiError, galleryTasks, galleryDraft, setGalleryDraft, requestGalleryImport, enqueueGalleryImport, controlGalleryImport, openGalleryPost, ready, loadError, toasts, settingsSaving, settingsError, sync, syncBusy, syncNow, refreshSync, mcp, mcpBusy, setMcpEnabled, notify, report, refresh, mutate, saveSettings, importImages, importClipboardImages, nameSession, exportImage, generate, generationStartedAt, refine, imageUrl, prepareAssetThumbnails, listModels, usageRecords, networkSettings, testNetworkSettings, exportUsage, chooseDataDirectory, relocateData, moveSession, registerSessionEditor, previewDeleteSession, deleteSession, previewSessionRollback, rollbackSession, previewDeleteWorkspace, deleteWorkspace, previewDeleteSessions, deleteSessions, moveSessions };
+  const runningJobCount = boot.document.runningJobCount ?? boot.document.jobs.filter(job => job.status === 'running').length;
+  return { ...boot, runningJobCount, accept, conversionAssetId, setConversionAssetId, flushSessionEditors, replaceConverted, registerSketchEditor, flushSketchEditors, apiError, setApiError, galleryActivity, galleryDraft, setGalleryDraft, requestGalleryImport, enqueueGalleryImport, controlGalleryImport, openGalleryPost, ready, loadError, toasts, settingsSaving, settingsError, sync, syncBusy, syncNow, refreshSync, mcp, mcpBusy, setMcpEnabled, notify, report, refresh, mutate, saveSettings, importImages, importClipboardImages, nameSession, exportImage, generate, generationStartedAt, refine, imageUrl, prepareAssetThumbnails, listModels, usageRecords, networkSettings, testNetworkSettings, exportUsage, chooseDataDirectory, relocateData, moveSession, registerSessionEditor, previewDeleteSession, deleteSession, previewSessionRollback, rollbackSession, previewDeleteWorkspace, deleteWorkspace, previewDeleteSessions, deleteSessions, moveSessions };
 }
 export type Studio = ReturnType<typeof useStudio>;

@@ -366,6 +366,7 @@ pub fn view(store: &Store, batch_id: &str) -> Result<Value> {
 }
 
 pub fn recover(store: &Store) -> Result<()> {
+    if !has_pending(store)? { return Ok(()); }
     let doc = store.read()?;
     let db = store.connection.lock().map_err(|e| e.to_string())?;
     let mut query = db
@@ -436,20 +437,19 @@ pub async fn run_next(app: &tauri::AppHandle) -> Result<bool> {
         &store,
         batch.config.request(item),
         Some(QueuedGeneration {
-            job_id: &item.job_id,
             workspace_id: &batch.workspace_id,
             title: &item.title,
             config: &batch.config,
         }),
+        &item.job_id,
+        None,
     )
     .await;
-    let (doc, error) = match run {
-        Ok(doc) => (doc, None),
-        Err(error) => (store.read()?, Some(error)),
+    let (job, error) = match run {
+        Ok(mut result) => (result["job"].take(), None),
+        Err(error) => (find(&store.read()?, "jobs", &item.job_id).cloned().unwrap_or(Value::Null), Some(error)),
     };
-    let item = &mut batch.items[index];
-    let job = find(&doc, "jobs", &item.job_id).unwrap_or(&Value::Null);
-    item.finish(job, error);
+    batch.items[index].finish(&job, error);
     let db = store.connection.lock().map_err(|e| e.to_string())?;
     checkpoint(&db, &batch)?;
     Ok(true)

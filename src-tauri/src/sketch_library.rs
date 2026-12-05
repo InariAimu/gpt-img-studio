@@ -30,7 +30,7 @@ fn record(document:&Value,path:&str)->Value{
     json!({"id":id(),"name":text(document,"name"),"createdAt":now(),"updatedAt":now(),"revision":id(),"documentPath":path,"width":document["width"],"height":document["height"],"favorite":false})
 }
 pub fn migrate(store:&Store)->Result<()> {
-    if store.read()?["sketchLibraryMigrated"]==true{return Ok(());}
+    if crate::task_history::read_active_document(store)?["sketchLibraryMigrated"]==true{return Ok(());}
     let legacy:Option<String>=store.connection.lock().map_err(|e|e.to_string())?.query_row("SELECT document FROM sketch_state WHERE id=1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
     let legacy=legacy.map(|v|serde_json::from_str::<Value>(&v).map_err(|e|e.to_string())).transpose()?;
     let item=legacy.as_ref().map(|v|write_document(store,v).map(|p|record(v,&p))).transpose()?;
@@ -148,7 +148,7 @@ pub fn action(doc:&mut Value,action:&Value)->Result<()> {
 pub fn load_library_sketch(store:tauri::State<'_,Store>,sketch_id:String)->Result<Value>{load(&store,&sketch_id)}
 #[tauri::command]
 pub fn save_library_sketch(app:tauri::AppHandle,store:tauri::State<'_,Store>,sketch_id:Option<String>,document:Value,expected_revision:String,previous_library:Value)->Result<Value>{
-    let _op=store.operation()?;let result=save(&store,sketch_id.as_deref(),&document,&expected_revision,&previous_library)?;crate::changed(&app,result["document"].clone());Ok(result)
+    let _op=store.operation()?;let mut result=save(&store,sketch_id.as_deref(),&document,&expected_revision,&previous_library)?;result["document"]=crate::changed(&app,result["document"].take());Ok(result)
 }
 #[tauri::command]
 pub fn save_sketch_preview(app:tauri::AppHandle,store:tauri::State<'_,Store>,sketch_id:String,expected_revision:String,png:String)->Result<Value>{
@@ -156,7 +156,7 @@ pub fn save_sketch_preview(app:tauri::AppHandle,store:tauri::State<'_,Store>,ske
 }
 #[tauri::command]
 pub fn select_sketch_reference(app:tauri::AppHandle,store:tauri::State<'_,Store>,sketch_id:String,expected_revision:String)->Result<Value>{
-    let _op=store.operation()?;let result=snapshot(&store,&sketch_id,&expected_revision)?;crate::changed(&app,result["document"].clone());Ok(result)
+    let _op=store.operation()?;let mut result=snapshot(&store,&sketch_id,&expected_revision)?;result["document"]=crate::changed(&app,result["document"].take());Ok(result)
 }
 
 #[cfg(test)]

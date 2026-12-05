@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
 import { Check, LoaderCircle, Plus, Search, X } from 'lucide-react';
 import { Empty, Modal } from './components';
-import type { Studio } from './useStudio';
+import { desktop, type Studio } from './useStudio';
+import { invoke } from '@tauri-apps/api/core';
 import { selectSketchReference, sketchUrl } from './sketch/library';
 import type { SketchRecord } from './types';
 import './sketch/sketch.css';
@@ -23,7 +24,16 @@ export default function ReferencePicker({studio,workspaceId,selectedIds,onChange
   const sessions=new Map(studio.document.sessions.map(session=>[session.id,session]));
   const workspaces=new Map(studio.document.workspaces.map(workspace=>[workspace.id,workspace]));
   const workspaceSessions=new Set(studio.document.sessions.filter(session=>session.workspaceId===workspaceId).map(session=>session.id));
-  const usedInWorkspace=new Set(selectedIds);
+  const [historyReferences,setHistoryReferences]=useState<string[]>([]);
+  useEffect(()=>{
+    if(!desktop)return;
+    let current=true;
+    const sessionIds=studio.document.sessions.filter(session=>session.workspaceId===workspaceId).map(session=>session.id);
+    void invoke<string[]>('job_reference_ids',{sessionIds}).then(ids=>{if(current)setHistoryReferences(ids);})
+      .catch(error=>{if(current)studio.report(error);});
+    return ()=>{current=false;};
+  },[workspaceId,studio.document.sessions,studio.document.revision,studio.report]);
+  const usedInWorkspace=new Set([...selectedIds,...historyReferences]);
   for(const record of [...studio.document.sessions.filter(session=>workspaceSessions.has(session.id)),...assets.filter(asset=>asset.workspaceId===workspaceId||workspaceSessions.has(asset.sessionId)),...studio.document.jobs.filter(job=>workspaceSessions.has(job.sessionId))]) {
     for(const id of record.referenceIds??[])usedInWorkspace.add(id);
     if('parentAssetId' in record&&record.parentAssetId)usedInWorkspace.add(record.parentAssetId);

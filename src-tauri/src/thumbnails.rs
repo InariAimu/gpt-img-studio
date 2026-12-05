@@ -166,7 +166,7 @@ async fn run_batch(app: AppHandle, ids: Vec<String>) -> Result<(Value, bool)> {
 pub async fn prepare_asset_thumbnails(app: AppHandle, asset_ids: Vec<String>) -> Result<Value> {
     run_batch(app, asset_ids)
         .await
-        .map(|(document, _)| document)
+        .map(|(document, _)| crate::task_history::ui_document(document))
 }
 
 pub(crate) fn warm_synced(app: &AppHandle, before: &Value, after: &Value) {
@@ -194,7 +194,7 @@ pub(crate) fn warm_synced(app: &AppHandle, before: &Value, after: &Value) {
             // Leave the worker available for previews requested by the visible gallery.
             tokio::time::sleep(Duration::from_millis(350)).await;
             if let Ok((document, true)) = run_batch(app.clone(), batch.to_vec()).await {
-                let _ = app.emit("studio:changed", document);
+                let _ = app.emit("studio:changed", crate::task_history::ui_document(document));
             }
         }
     });

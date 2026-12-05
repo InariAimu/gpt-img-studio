@@ -187,7 +187,7 @@ impl ApiError {
         let code = text(error, "code");
         let kind = text(error, "type");
         let (message, suggestion) = match code {
-            "moderation_blocked" | "image_content_policy_violation" => ("请求或生成结果被服务的安全审核拦截", "请根据服务原始错误修改描述或参考图后再提交。"),
+            "moderation_blocked" | "image_content_policy_violation" | "content_policy_violation" | "content_filter" | "safety_violation" | "ResponsibleAIPolicyViolation" => ("请求或生成结果被服务的安全审核拦截", "请根据服务原始错误修改描述或参考图后再提交。"),
             "insufficient_quota" | "credit_balance_exhausted" | "organization_spend_limit_exceeded" | "project_spend_limit_exceeded" | "organization_usage_limit_exceeded" => ("服务余额或额度不足", "请检查提供商的余额、项目预算和用量上限；重复提交不能解决额度问题。"),
             "context_length_exceeded" => ("输入内容超过模型的上下文限制", "请减少输入内容或改用独立生成。"),
             "rate_limit_exceeded" | "slow_down" => ("服务请求受到限流", "请按 Retry-After 指定的时间等待，或稍后手动重试。"),

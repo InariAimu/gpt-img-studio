@@ -308,7 +308,7 @@ pub async fn run(app: &tauri::AppHandle) -> Result<Value> {
         }
         let document = store.finish_sync(exchange)?;
         crate::thumbnails::warm_synced(app, &doc, &document);
-        let _ = app.emit("studio:changed", document);
+        let _ = app.emit("studio:changed", crate::task_history::ui_document(document));
         *runtime.status.lock().map_err(|e| e.to_string())? = Status {
             last_success: Some(now()),
             uploaded,
