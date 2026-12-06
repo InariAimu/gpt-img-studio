@@ -2,17 +2,17 @@
 // https://developers.openai.com/api/docs/guides/image-generation#customize-image-output
 export const standardSizes = [
   { value: 'auto', label: '自动尺寸' },
-  { value: '1024x1024', label: '方图 1:1 · 1024 × 1024' },
-  { value: '1536x1024', label: '横图 3:2 · 1536 × 1024' },
-  { value: '1024x1536', label: '竖图 2:3 · 1024 × 1536' },
+  { value: '1024x1024', label: '方图 1:1' },
+  { value: '1536x1024', label: '横图 3:2' },
+  { value: '1024x1536', label: '竖图 2:3' },
 ];
 export const extendedSizes = [
-  { value: '1536x864', label: '宽屏 16:9 · 1536 × 864' },
-  { value: '864x1536', label: '竖屏 9:16 · 864 × 1536' },
-  { value: '2048x2048', label: '2K 方图 · 2048 × 2048' },
-  { value: '2048x1152', label: '2K 横图 · 2048 × 1152' },
-  { value: '3840x2160', label: '4K 横图 · 3840 × 2160（实验性）' },
-  { value: '2160x3840', label: '4K 竖图 · 2160 × 3840（实验性）' },
+  { value: '1536x864', label: '宽屏 16:9' },
+  { value: '864x1536', label: '竖屏 9:16' },
+  { value: '2048x2048', label: '2K 方图' },
+  { value: '2048x1152', label: '2K 横图' },
+  { value: '3840x2160', label: '4K 横图（实验性）' },
+  { value: '2160x3840', label: '4K 竖图（实验性）' },
 ];
 export const qualityOptions = [
   { value: 'auto', label: '自动质量' }, { value: 'low', label: '低' },

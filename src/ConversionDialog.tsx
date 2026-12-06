@@ -85,7 +85,7 @@ export default function ConversionDialog({asset,studio,onClose}: {asset:Asset; s
     if (!current || !info || saving) return;
     setSaving(true);setError('');
     try {
-      const args={assetId,sourcePath,variant,token:info.usage.token,updateReferences:updateRefs};
+      const args={assetId,sourcePath,variant,token:info.usage.token,updateReferences:mode==='replace' && knownRefs && updateRefs};
       if(mode==='export') {
         const ext=format==='jpeg'?'jpg':'webp';
         const name=asset.title.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,80)||'image';
@@ -131,7 +131,7 @@ export default function ConversionDialog({asset,studio,onClose}: {asset:Asset; s
         </div>{estimateError && <small role="status">{estimateError}</small>}</div>
         <div className="field"><span className="field-label">保存方式</span>
           <label className="conversion-check"><input type="radio" name="conversion-mode" checked={mode==='export'} onChange={()=>setMode('export')}/>另存为副本</label>
-          <label className="conversion-check"><input type="radio" name="conversion-mode" checked={mode==='replace'} onChange={()=>setMode('replace')}/>压缩图库文件</label>
+          <label className="conversion-check"><input type="radio" name="conversion-mode" checked={mode==='replace'} onChange={()=>{setMode('replace');setUpdateRefs(true);}}/>压缩图库文件</label>
         </div>
         {mode==='replace' && info && <>
           {knownRefs && <div className="conversion-ref-option"><label className="conversion-check"><input type="checkbox" checked={updateRefs} onChange={e=>setUpdateRefs(e.target.checked)}/>同时更新参考图</label>

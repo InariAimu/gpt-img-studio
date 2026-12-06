@@ -159,7 +159,7 @@ pub fn generation_settings(settings:&Value, selection:Option<&Value>)->Result<Va
             let models=image_provider["models"].as_array().ok_or("模型列表无效")?;
             let configured=text(&settings["modelAssignments"]["imageMain"],"modelId");
             let eligible=|m:&&Value|m["kind"]=="text"&&m["protocol"]=="responses";
-            let main=models.iter().filter(eligible).find(|m|text(m,"id")==configured).or_else(||models.iter().find(eligible)).ok_or("此提供商还需配置支持 Responses 的语言主模型，或在设置中改用 Images API")?;
+            let main=models.iter().filter(eligible).find(|m|text(m,"id")==configured).or_else(||models.iter().find(eligible)).ok_or("此提供商还需配置支持 Responses 的语言主模型，或切换到 Image API")?;
             let assignment=json!({"providerId":image_provider["id"],"modelId":main["id"]});
             resolved["modelAssignments"]["imageMain"]=assignment;
         }

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
 import { Check, LoaderCircle, Plus, Search, X } from 'lucide-react';
+import { referenceNeedsNewSession } from './generationInputs';
 import { Empty, Modal } from './components';
 import { desktop, type Studio } from './useStudio';
 import { invoke } from '@tauri-apps/api/core';
 import { selectSketchReference, sketchUrl } from './sketch/library';
-import type { SketchRecord } from './types';
+import type { Asset, SketchRecord } from './types';
 import './sketch/sketch.css';
 
 type ImageTab = 'global' | 'workspace' | 'generated';
 type PickerTab = ImageTab | 'sketch';
 const tabs: {id:PickerTab;label:string}[] = [{id:'global',label:'全局参考图'},{id:'workspace',label:'工作区参考图'},{id:'generated',label:'生成图片'},{id:'sketch',label:'草图'}];
 
-export default function ReferencePicker({studio,workspaceId,selectedIds,onChange,onImport,onClose}:{studio:Studio;workspaceId:string;selectedIds:string[];onChange:Dispatch<SetStateAction<string[]>>;onImport:()=>Promise<void>;onClose:()=>void}) {
+export default function ReferencePicker({studio,workspaceId,hasResults,onBranch,selectedIds,onChange,onImport,onClose}:{studio:Studio;hasResults:boolean;onBranch:(asset:Asset)=>void;workspaceId:string;selectedIds:string[];onChange:Dispatch<SetStateAction<string[]>>;onImport:()=>Promise<void>;onClose:()=>void}) {
   const [tab,setTab]=useState<PickerTab>('global');
   const [query,setQuery]=useState('');
   const [importing,setImporting]=useState(false);
@@ -75,6 +76,9 @@ export default function ReferencePicker({studio,workspaceId,selectedIds,onChange
     <div className="picker-scroll" ref={scrollRef} id="reference-picker-panel" role="tabpanel" aria-labelledby={`picker-tab-${tab}`} tabIndex={0}>
       {tab==='sketch'?<><p className="sketch-picker-note">选择当前画面作为参考；提交生成时自动保存到参考图库。之后修改或删除草图，不影响这张参考图。</p>{matchingSketches.length?<div className="picker-grid">{matchingSketches.map(item=>{const selected=!!sketchAsset(item);return <button key={item.id} className={`picker-item ${selected?'picked':''}`} title={item.name} aria-label={`选择草图 ${item.name}`} aria-pressed={selected} disabled={!!preparing||(!selected&&selectedIds.length>=8)} onClick={()=>void pickSketch(item)}><span className="sketch-picker-preview">{preparing===item.id?<LoaderCircle className="spin"/>:item.previewPath?<img src={sketchUrl(studio,item)} alt="" loading="lazy"/>:<span>选择时生成预览</span>}</span><span>{item.name}</span>{selected&&<span className="picked-check"><Check size={13}/></span>}</button>;})}</div>:<Empty title={words.length?'没有匹配的草图':'还没有草图'} description={words.length?'换一个名称试试。':'在左侧“草图”中新增构图，保存后即可在这里选择。'}/>}</>:filtered[tab].length?<div className="picker-grid">{filtered[tab].map(asset=>{
         const selected=selectedIds.includes(asset.id);
+        if (!selected && hasResults && referenceNeedsNewSession(asset)) {
+          return <button key={asset.id} className="picker-item" title={asset.apiMode ? '以这张 Image 成品为参考图，开始新会话' : '这张历史成品缺少 API 记录，可在新会话中用作参考图'} aria-label={`以此图新建：${asset.title}`} onClick={()=>onBranch(asset)}><img src={studio.imageUrl(asset,true)} alt="" loading="lazy"/><span>{asset.title}</span><small>以此图新建 ↗</small></button>;
+        }
         return <button key={asset.id} className={`picker-item ${selected?'picked':''}`} title={asset.title} aria-label={asset.title} aria-pressed={selected} disabled={!selected&&selectedIds.length>=8} onClick={()=>onChange(current=>current.includes(asset.id)?current.filter(id=>id!==asset.id):current.length<8?[...current,asset.id]:current)}><img src={studio.imageUrl(asset,true)} alt="" loading="lazy"/><span>{asset.title}</span>{selected&&<span className="picked-check"><Check size={13}/></span>}</button>;
       })}</div>:<Empty title={words.length?'没有匹配的图片':tab==='global'?'还没有全局参考图':tab==='workspace'?'当前工作区还没有参考图':'还没有生成图片'} description={words.length?'换个关键词，或清空搜索查看此页签的全部图片。':tab==='global'?'在参考图库导入图片，或将已有作品加入全局参考图。':tab==='workspace'?'在当前工作区导入或粘贴的参考素材会显示在这里。':'生成后的作品会显示在这里，也可以选作参考图。'}/>}
     </div>

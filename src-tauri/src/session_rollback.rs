@@ -120,7 +120,8 @@ fn analyze(doc: &Value, session_id: &str, asset_id: &str) -> Result<Rollback> {
     protect_related_assets(assets, &mut protected);
     protected.retain(|id| results.contains(id));
 
-    let has_response = !text(anchor, "responseId").is_empty();
+    let api_mode = crate::store::result_api_mode(anchor, anchor_job);
+    let has_response = api_mode == Some("responses") && !text(anchor, "responseId").is_empty();
     let provider_id = anchor_job
         .and_then(|job| job["imageSelection"]["providerId"].as_str())
         .or_else(|| {
@@ -130,7 +131,7 @@ fn analyze(doc: &Value, session_id: &str, asset_id: &str) -> Result<Rollback> {
                 None
             }
         });
-    let context = if has_response {
+    let mut context = if has_response {
         json!({
             "lastResponseId": anchor["responseId"],
             "lastProviderBaseUrl": anchor["providerBaseUrl"],
@@ -141,6 +142,7 @@ fn analyze(doc: &Value, session_id: &str, asset_id: &str) -> Result<Rollback> {
     } else {
         json!({"lastResponseId":null,"lastProviderBaseUrl":null,"lastMainModel":null,"lastProviderId":null,"contextMode":"new"})
     };
+    if let Some(mode) = api_mode { context["apiMode"] = json!(mode); }
     let material = json!({"sessionId":session_id,"anchor":anchor,"context":context,
         "cutoff":cutoff,"laterJobs":later_jobs,"laterResults":later_results,"protected":protected});
     let preview = Preview {
@@ -248,6 +250,7 @@ pub(crate) mod tests {
         assert_eq!(session["referenceIds"], json!(["input"]));
         assert_eq!(session["lastProviderId"], "provider-a");
         assert_eq!(session["contextMode"], "continue");
+        assert_eq!(session["apiMode"], "responses");
 
         let mut second_device = before;
         let synced = studio_sync::project(&after);

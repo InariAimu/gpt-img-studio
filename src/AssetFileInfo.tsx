@@ -92,9 +92,10 @@ export function AssetFileInfo({ asset, active = true }: { asset: Asset; active?:
   return <span className="asset-file-info">{format}{!asset.demo && <> · {bytes !== undefined ? fileSize(bytes) : loaded?.path === asset.path ? '大小未知' : '…'}</>}</span>;
 }
 
-export function ConversionButton({asset, studio, compact = false}: {asset: Asset; studio: Studio; compact?: boolean}) {
+export function ConversionButton({asset, studio, variant = 'toolbar'}: {asset: Asset; studio: Studio; variant?: 'toolbar' | 'inspector' | 'icon'}) {
   if (asset.demo || !['image/png','image/jpeg','image/webp'].includes(asset.mime)) return null;
-  return <button type="button" className={compact ? 'icon-button' : 'button ghost small'} aria-label="转换格式" title="转换格式" onClick={() => studio.setConversionAssetId(asset.id)}>
-    <FileImage/>{!compact && '转换格式…'}
+  const className = { toolbar: 'button ghost small', inspector: 'button secondary', icon: 'icon-button' }[variant];
+  return <button type="button" className={className} aria-label="转换格式" title="转换格式" onClick={() => studio.setConversionAssetId(asset.id)}>
+    <FileImage/>{variant !== 'icon' && '转换格式…'}
   </button>;
 }

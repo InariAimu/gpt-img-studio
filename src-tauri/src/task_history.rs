@@ -18,6 +18,31 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+// Older results kept the API type on the job only. Enrich the view without rewriting user data.
+fn results_missing_mode(document: &mut Value) -> std::collections::HashMap<String, &mut Value> {
+    document.get_mut("assets").and_then(Value::as_array_mut).into_iter().flatten()
+        .filter(|asset| asset["apiMode"].is_null() && asset["demo"] != true && !crate::store::text(asset, "sessionId").is_empty())
+        .map(|asset| (crate::store::text(asset, "id").to_owned(), asset)).collect()
+}
+
+pub fn bootstrap_document(store: &Store) -> Result<Value> {
+    let mut document = ui_document(read_active_document(store)?);
+    let mut missing = results_missing_mode(&mut document);
+    if !missing.is_empty() {
+        let db = store.connection.lock().map_err(|e| e.to_string())?;
+        let mut stmt = db.prepare(
+            "SELECT a.value, json_extract(j.data,'$.apiMode') FROM generation_task_history j, json_each(j.data,'$.assetIds') a
+             WHERE j.status='completed' AND json_extract(j.data,'$.apiMode') IN ('images','responses')"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+        for row in rows {
+            let (id, mode) = row.map_err(|e| e.to_string())?;
+            if let Some(asset) = missing.remove(&id) { asset["apiMode"] = json!(mode); }
+        }
+    }
+    Ok(document)
+}
+
 /// Broadcast only the running count. Task pages and open sessions fetch their own records.
 pub fn ui_document(mut document: Value) -> Value {
     let running = document["jobs"]
@@ -26,6 +51,17 @@ pub fn ui_document(mut document: Value) -> Value {
         .flatten()
         .filter(|job| job["status"] == "running")
         .count();
+    let jobs = document["jobs"].take();
+    let mut recorded = jobs.as_array().into_iter().flatten().filter(|job| job["apiMode"].is_string()).peekable();
+    if recorded.peek().is_some() {
+        let mut missing = results_missing_mode(&mut document);
+        for job in recorded {
+            if missing.is_empty() { break; }
+            for id in job["assetIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if let Some(asset) = missing.remove(id) { asset["apiMode"] = job["apiMode"].clone(); }
+            }
+        }
+    }
     document["jobs"] = json!([]);
     document["runningJobCount"] = json!(running);
     document

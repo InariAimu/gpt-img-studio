@@ -99,6 +99,7 @@ impl GenerationConfig {
             frame_count: None,
             frame_duration_ms: None,
             context_mode: "new".into(),
+            api_mode: self.generation["apiMode"].as_str().map(str::to_owned),
             image_selection: Some(self.image.clone()),
         }
     }

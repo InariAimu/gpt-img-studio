@@ -52,7 +52,7 @@ fn storage_base(app: &tauri::AppHandle) -> Result<PathBuf> {
     app.path().app_data_dir().map_err(|error| error.to_string())
 }
 fn bootstrap_value(app: &tauri::AppHandle, store: &Store) -> Result<Value> {
-    let document = task_history::ui_document(task_history::read_active_document(store)?);
+    let document = task_history::bootstrap_document(store)?;
     let settings = &document["settings"];
     let has_image_key = provider::has_role_key(settings, "image");
     let has_refine_key = provider::has_role_key(settings, "refine");
@@ -333,8 +333,14 @@ async fn import_image_data(
             if bytes.len() > 20 * 1024 * 1024 || total > 50 * 1024 * 1024 {
                 return Err("单张粘贴图片最多 20 MB，每批最多 50 MB".into());
             }
-            let mut asset =
-                worker.save_image(&bytes, &image.name.chars().take(80).collect::<String>())?;
+            let (bytes, title) = if global_reference {
+                (bytes, image.name.as_str())
+            } else {
+                let converted = conversion::clipboard_reference(bytes)?;
+                let title = std::path::Path::new(&image.name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(&image.name);
+                (converted, title)
+            };
+            let mut asset = worker.save_image(&bytes, &title.chars().take(80).collect::<String>())?;
             asset["workspaceId"] = json!(workspace_id);
             asset["sourceSessionId"] = json!(source_session);
             asset["isReference"] = json!(global_reference);
@@ -460,7 +466,7 @@ struct QueuedGeneration<'a> {
 async fn run_generation(
     app: &tauri::AppHandle,
     store: &Store,
-    request: GenerationRequest,
+    mut request: GenerationRequest,
     queued: Option<QueuedGeneration<'_>>,
     job_id: &str,
     retry_of: Option<&str>,
@@ -472,11 +478,10 @@ async fn run_generation(
         if source["sessionId"] != request.session_id || !matches!(text(source, "status"), "failed" | "interrupted") {
             return Err("只能重试当前会话中未完成的任务".into());
         }
-        let api_mode = source["apiMode"].clone();
-        let main_selection = source["mainSelection"].clone();
-        if !api_mode.is_null() {
-            initial["settings"]["generation"]["apiMode"] = api_mode;
+        if let Some(mode) = source["apiMode"].as_str() {
+            request.api_mode = Some(mode.to_owned());
         }
+        let main_selection = source["mainSelection"].clone();
         if !main_selection.is_null() {
             initial["settings"]["modelAssignments"]["imageMain"] = main_selection;
         }
@@ -486,6 +491,7 @@ async fn run_generation(
         initial["settings"] = queued.config.resolve(&initial["settings"])?;
         let mut session = new_session(queued.workspace_id, queued.title);
         session["id"] = json!(request.session_id);
+        session["apiMode"] = initial["settings"]["generation"]["apiMode"].clone();
         session["imageSelection"] = initial["settings"]["modelAssignments"]["image"].clone();
         list_mut(&mut initial, "sessions")?.push(session.clone());
         Some(session)
@@ -510,6 +516,7 @@ async fn run_generation(
             return Err("SVG 不能作为图片编辑参考图，请先导出并转换为 PNG 或 WebP".into());
         }
     }
+    provider::validate_result_references(&initial, &request)?;
     let previous_response_id = provider::previous_response_id(&initial, &request)?;
     if let Some(source_id) = retry_of {
         let source = find(&initial, "jobs", source_id)?;
@@ -569,7 +576,9 @@ async fn run_generation(
             let mut assets = Vec::new();
             let mut error = None;
             for image in output.images {
-                let saved = if request.output_format.as_deref() == Some("svg") {
+                let saved = if request.output_compression == Some(provider::OutputCompression::Lossless) {
+                    conversion::lossless_webp_from_png(&image.bytes).and_then(|bytes| store.save_image(&bytes, &name))
+                } else if request.output_format.as_deref() == Some("svg") {
                     store.save_svg(&image.bytes, &name)
                 } else if request.output_format.as_deref() == Some("gif") && image::guess_format(&image.bytes).ok() != Some(image::ImageFormat::Gif) {
                     Err("服务未返回 GIF 动图".into())
@@ -585,6 +594,7 @@ async fn run_generation(
                         asset["originalPrompt"] = json!(request.original_prompt);
                         asset["submittedPrompt"] = json!(request.prompt);
                         asset["referenceIds"] = json!(request.reference_ids);
+                        asset["apiMode"] = initial["settings"]["generation"]["apiMode"].clone();
                         asset["model"] = initial["settings"]["generation"]["model"].clone();
                         asset["mainModel"] = initial["settings"]["generation"]["mainModel"].clone();
                         asset["providerBaseUrl"] =

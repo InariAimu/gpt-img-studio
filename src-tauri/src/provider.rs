@@ -6,10 +6,27 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{multipart, Client};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, time::Duration};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputCompression {
+    Lossless,
+    #[serde(untagged)]
+    Percent(u8),
+}
+
+impl std::fmt::Display for OutputCompression {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lossless => f.write_str("lossless"),
+            Self::Percent(value) => write!(f, "{value}"),
+        }
+    }
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +46,7 @@ pub struct GenerationRequest {
     #[serde(default)]
     pub output_format: Option<String>,
     #[serde(default)]
-    pub output_compression: Option<u8>,
+    pub output_compression: Option<OutputCompression>,
     #[serde(default)]
     pub image_count: Option<u8>,
     #[serde(default)]
@@ -37,6 +54,8 @@ pub struct GenerationRequest {
     #[serde(default)]
     pub frame_duration_ms: Option<u16>,
     pub context_mode: String,
+    #[serde(default)]
+    pub api_mode: Option<String>,
     #[serde(default)]
     pub image_selection: Option<Value>,
 }
@@ -74,10 +93,12 @@ pub fn validate_generation_options(model: &str, api_mode: &str, request: &Genera
     if request.background.as_deref() == Some("transparent") && !["png", "webp"].contains(&format) {
         return Err("透明背景需要 PNG 或 WebP 格式".into());
     }
-    if let Some(compression) = request.output_compression {
-        if compression > 100 || !["jpeg", "webp"].contains(&format) {
+    match request.output_compression {
+        Some(OutputCompression::Lossless) if format != "webp" => return Err("无损 WebP 需要选择 WebP 格式".into()),
+        Some(OutputCompression::Percent(value)) if value > 100 || !["jpeg", "webp"].contains(&format) => {
             return Err("压缩率只能用于 JPEG 或 WebP，范围为 0–100".into());
         }
+        _ => {}
     }
     let count = request.image_count.unwrap_or(1);
     if !(1..=10).contains(&count) || (api_mode == "responses" && count != 1) {
@@ -448,8 +469,31 @@ pub fn generation_document(doc: &Value, request: &GenerationRequest) -> Result<V
     let session=find(doc,"sessions",&request.session_id)?;
     let selection=request.image_selection.as_ref().or_else(||session.get("imageSelection").filter(|v|!v.is_null()));
     let mut snapshot=doc.clone();
-    snapshot["settings"]=providers::generation_settings(&doc["settings"],selection)?;
+    let settings = &mut snapshot["settings"];
+    if let Some(mode) = request.api_mode.as_deref().or_else(|| session["apiMode"].as_str()) {
+        settings["generation"]["apiMode"] = json!(mode);
+    }
+    let selection = selection.or_else(|| doc["settings"]["modelAssignments"].get("image"));
+    *settings = providers::generation_settings(settings, selection)?;
     Ok(snapshot)
+}
+
+pub fn validate_result_references(doc: &Value, request: &GenerationRequest) -> Result<()> {
+    if request.reference_ids.is_empty() { return Ok(()); }
+    let existing_result = doc["assets"].as_array().into_iter().flatten()
+        .any(|asset| asset["sessionId"] == request.session_id && asset["referenceOnly"] != true && asset["model"] != "本地导入");
+    if existing_result {
+        for id in &request.reference_ids {
+            let asset = find(doc, "assets", id)?;
+            if !text(asset, "sessionId").is_empty() && asset["demo"] != true && asset["referenceOnly"] != true && asset["model"] != "本地导入" {
+                let mode = asset["apiMode"].as_str().or_else(|| crate::store::result_api_mode(asset, crate::store::result_job(doc, asset)));
+                if mode != Some("responses") {
+                    return Err("此成品需在新会话中用作参考图，请在该图上选择「以此图新建」。".into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn previous_response_id(doc: &Value, request: &GenerationRequest) -> Result<Option<String>> {
@@ -459,7 +503,13 @@ pub fn previous_response_id(doc: &Value, request: &GenerationRequest) -> Result<
     }
     let session = find(doc, "sessions", &request.session_id)?;
     if text(session, "lastResponseId").is_empty() {
-        return Err("当前会话还没有可接续的 Responses 结果，请先选择独立生成".into());
+        return Err("当前会话没有可接续的 Responses 结果，请重新提交当前输入".into());
+    }
+    if let Some(asset) = doc["assets"].as_array().into_iter().flatten()
+        .find(|a| a["sessionId"] == request.session_id && a["responseId"] == session["lastResponseId"]) {
+        if crate::store::result_api_mode(asset, crate::store::result_job(doc, asset)) == Some("images") {
+            return Ok(None);
+        }
     }
     if text(session, "lastProviderBaseUrl") != base_url(text(settings, "baseUrl"))?
         || text(session, "lastMainModel") != text(settings, "mainModel")
@@ -498,15 +548,22 @@ pub async fn generate(
     if is_responses {
         call.image_model = Some(providers::model(&doc["settings"], "image")?.clone());
     }
-    call.output_format = request.output_format.clone();
+    // The API exposes numeric compression only. Request lossless source pixels for local WebP encoding.
+    let (wire_format, compression) = match request.output_compression {
+        Some(OutputCompression::Lossless) => (Some("png"), None),
+        Some(OutputCompression::Percent(value)) => (request.output_format.as_deref(), Some(value)),
+        None => (request.output_format.as_deref(), None),
+    };
+    call.output_format = wire_format.map(str::to_owned);
+    let wire_format = wire_format.unwrap_or("png");
     let response = if is_responses {
         let mut content = vec![json!({"type":"input_text","text":request.prompt})];
         for (bytes, mime, _) in &references {
             content.push(json!({"type":"input_image","image_url":format!("data:{mime};base64,{}",STANDARD.encode(bytes))}));
         }
-        let mut body = json!({"model":settings["mainModel"],"input":[{"role":"user","content":content}],"tools":[{"type":"image_generation","model":settings["model"],"size":request.size,"quality":request.quality,"output_format":request.output_format.as_deref().unwrap_or("png")}],"tool_choice":{"type":"image_generation"}});
+        let mut body = json!({"model":settings["mainModel"],"input":[{"role":"user","content":content}],"tools":[{"type":"image_generation","model":settings["model"],"size":request.size,"quality":request.quality,"output_format":wire_format}],"tool_choice":{"type":"image_generation"}});
         body["tools"][0].as_object_mut().unwrap().extend(extra_options.clone());
-        if let Some(compression) = request.output_compression { body["tools"][0]["output_compression"] = json!(compression); }
+        if let Some(compression) = compression { body["tools"][0]["output_compression"] = json!(compression); }
         if let Some(count) = request.frame_count { body["tools"][0]["frame_count"] = json!(count); }
         if let Some(duration) = request.frame_duration_ms { body["tools"][0]["frame_duration_ms"] = json!(duration); }
         if let Some(previous_id) = previous_response_id(doc, request)? {
@@ -522,9 +579,9 @@ pub async fn generate(
         .send()
         .await
     } else if references.is_empty() {
-        let mut body = json!({"model":settings["model"],"prompt":request.prompt,"size":request.size,"quality":request.quality,"n":request.image_count.unwrap_or(1),"output_format":request.output_format.as_deref().unwrap_or("png")});
+        let mut body = json!({"model":settings["model"],"prompt":request.prompt,"size":request.size,"quality":request.quality,"n":request.image_count.unwrap_or(1),"output_format":wire_format});
         body.as_object_mut().unwrap().extend(extra_options.clone());
-        if let Some(compression) = request.output_compression { body["output_compression"] = json!(compression); }
+        if let Some(compression) = compression { body["output_compression"] = json!(compression); }
         if let Some(count) = request.frame_count { body["frame_count"] = json!(count); }
         if let Some(duration) = request.frame_duration_ms { body["frame_duration_ms"] = json!(duration); }
         session_header(client.post(format!("{url}/images/generations")),host,&request.session_id).bearer_auth(&key).json(&body).send().await
@@ -535,8 +592,8 @@ pub async fn generate(
             .text("size", request.size.clone())
             .text("quality", request.quality.clone())
             .text("n", request.image_count.unwrap_or(1).to_string())
-            .text("output_format", request.output_format.as_deref().unwrap_or("png").to_owned());
-        if let Some(compression) = request.output_compression { form = form.text("output_compression", compression.to_string()); }
+            .text("output_format", wire_format.to_owned());
+        if let Some(compression) = compression { form = form.text("output_compression", compression.to_string()); }
         if let Some(count) = request.frame_count { form = form.text("frame_count", count.to_string()); }
         if let Some(duration) = request.frame_duration_ms { form = form.text("frame_duration_ms", duration.to_string()); }
         for (key, value) in extra_options {
@@ -618,7 +675,7 @@ pub async fn generate(
     }
     Ok(GenerationOutput {
         images,
-        response_id: value["id"].as_str().map(str::to_owned),
+        response_id: value["id"].as_str().filter(|id| is_responses && !id.is_empty()).map(str::to_owned),
         context: response.context,
     })
 }
@@ -819,6 +876,13 @@ pub async fn session_title(store: &Store, doc: &Value, session_id: &str) -> Resu
 #[cfg(test)]
 mod tests {
     #[test]
+    fn webp_compression_accepts_numeric_history_and_lossless_drafts() {
+        for (value, expected) in [(json!(85), OutputCompression::Percent(85)), (json!("lossless"), OutputCompression::Lossless)] {
+            assert_eq!(serde_json::from_value::<OutputCompression>(value.clone()).unwrap(), expected);
+            assert_eq!(serde_json::to_value(expected).unwrap(), value);
+        }
+    }
+    #[test]
     fn api_error_http_diagnostics_preserve_headers_and_raw_errors() {
         use std::{io::{Read, Write}, net::TcpListener};
         let fixtures = [
@@ -895,6 +959,42 @@ mod tests {
         assert_eq!(generation_document(&doc,&request).unwrap()["settings"]["generation"]["providerId"],"alternate");
     }
     #[test]
+    fn session_api_routes_requests_and_isolates_image_results() {
+        let (mut doc, mut request) = selection_fixture();
+        let sid = request.session_id.clone();
+        let image = json!({"id":"generated","sessionId":sid,"model":"gpt-image-2","responseId":"vendor-image-id"});
+        doc["assets"] = json!([image]);
+        doc["jobs"] = json!([{"assetIds":["generated"],"apiMode":"images","status":"completed"}]);
+        doc["sessions"][0]["apiMode"] = json!("images");
+        doc["sessions"][0]["lastResponseId"] = json!("vendor-image-id");
+        request.context_mode = "continue".into();
+        let image_doc = generation_document(&doc, &request).unwrap();
+        assert_eq!(image_doc["settings"]["generation"]["apiMode"], "images");
+        assert_eq!(previous_response_id(&image_doc, &request).unwrap(), None);
+        request.api_mode = Some("responses".into());
+        let responses_doc = generation_document(&doc, &request).unwrap();
+        assert_eq!(responses_doc["settings"]["generation"]["apiMode"], "responses");
+        assert_eq!(previous_response_id(&responses_doc, &request).unwrap(), None);
+        request.reference_ids = vec!["generated".into()];
+        assert!(validate_result_references(&doc, &request).is_err());
+        let mut legacy = doc.clone();
+        legacy["jobs"] = json!([]);
+        assert!(validate_result_references(&legacy, &request).is_ok());
+        legacy["assets"][0]["responseId"] = Value::Null;
+        assert!(validate_result_references(&legacy, &request).is_err());
+        crate::store::apply_action(&mut doc, &json!({"type":"create_session","workspaceId":"demo-plush","parentAssetId":"generated"})).unwrap();
+        let branch = doc["sessions"].as_array().unwrap().last().unwrap();
+        assert_eq!(branch["referenceIds"], json!(["generated"]));
+        assert_eq!(branch["apiMode"], "images");
+        assert!(branch["lastResponseId"].is_null());
+        request.session_id = text(branch, "id").to_owned();
+        assert!(validate_result_references(&doc, &request).is_ok());
+        request.api_mode = Some("unknown".into());
+        assert!(generation_document(&doc, &request).is_err());
+        assert_eq!(doc["settings"]["generation"]["apiMode"], "responses");
+    }
+
+    #[test]
     fn continuation_keeps_the_latest_response_after_composer_is_cleared() {
         let mut doc = json!({"settings":{"generation":{"apiMode":"responses","baseUrl":"https://example.com/v1","mainModel":"test-main"}},"sessions":[{"id":"session","draft":"","referenceIds":[],"lastResponseId":"resp-first","lastProviderBaseUrl":"https://example.com/v1","lastMainModel":"test-main"}]});
         let mut request = GenerationRequest {
@@ -913,6 +1013,7 @@ mod tests {
             frame_count: None,
             frame_duration_ms: None,
             context_mode: "continue".into(),
+            api_mode: None,
             image_selection: None,
         };
         assert_eq!(
@@ -984,7 +1085,7 @@ mod tests {
         let model = "gpt-image-2.6-sunburst";
         assert!(validate_generation_options(model, "responses", &request).is_ok());
         request.output_format = Some("webp".into());
-        request.output_compression = Some(0);
+        request.output_compression = Some(OutputCompression::Percent(0));
         request.background = Some("transparent".into());
         assert!(validate_generation_options(model, "responses", &request).is_ok());
         request.image_count = Some(3);
@@ -994,9 +1095,9 @@ mod tests {
         assert!(validate_generation_options(model, "images", &request).is_err());
         request.background = Some("auto".into());
         assert!(validate_generation_options(model, "images", &request).is_ok());
-        request.output_compression = Some(101);
+        request.output_compression = Some(OutputCompression::Percent(101));
         assert!(validate_generation_options(model, "images", &request).is_err());
-        request.output_compression = Some(50);
+        request.output_compression = Some(OutputCompression::Percent(50));
         request.output_format = Some("png".into());
         assert!(validate_generation_options(model, "images", &request).is_err());
         request.output_compression = None;

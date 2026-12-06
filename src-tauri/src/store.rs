@@ -488,6 +488,24 @@ pub fn needs_auto_name(session: &Value) -> bool {
                 && ["新会话", "首次创作", "未命名会话"].contains(&text(session, "title"))))
 }
 
+pub fn result_api_mode<'a>(asset: &'a Value, job: Option<&'a Value>) -> Option<&'a str> {
+    asset["apiMode"].as_str()
+        .or_else(|| job.and_then(|job| job["apiMode"].as_str()))
+        .or_else(|| (!text(asset, "responseId").is_empty()).then_some("responses"))
+}
+
+pub fn result_job<'a>(doc: &'a Value, asset: &Value) -> Option<&'a Value> {
+    doc["jobs"].as_array()?.iter().find(|job|
+        job["assetIds"].as_array().is_some_and(|ids| ids.contains(&asset["id"])))
+}
+
+fn new_blank_session(workspace_id: &str, title: &str) -> Value {
+    let mut session = new_session(workspace_id, title);
+    session["outputFormat"] = json!("webp");
+    session["outputCompression"] = json!("85");
+    session
+}
+
 pub fn insert_imports(
     doc: &mut Value,
     assets: Vec<Value>,
@@ -605,25 +623,25 @@ pub fn apply_action(doc: &mut Value, action: &Value) -> Result<()> {
             let workspace_id = id();
             list_mut(doc, "workspaces")?
                 .push(json!({"id":workspace_id,"name":name,"createdAt":now()}));
-            list_mut(doc, "sessions")?.push(new_session(&workspace_id, "首次创作"));
+            let mut session = new_blank_session(&workspace_id, "首次创作");
+            session["apiMode"] = doc["settings"]["generation"]["apiMode"].clone();
+            list_mut(doc, "sessions")?.push(session);
         }
         "create_session" => {
             let workspace_id = text(action, "workspaceId");
             find(doc, "workspaces", workspace_id)?;
-            if ["parentAssetId", "copyInputAssetId", "presetId"].iter().filter(|key| !text(action, key).is_empty()).count() > 1 {
+            let sources = ["parentAssetId", "copyInputAssetId", "presetId"].iter().filter(|key| !text(action, key).is_empty()).count();
+            if sources > 1 {
                 return Err("每次新建会话只能选择一种输入来源".into());
             }
-            let mut session = new_session(
-                workspace_id,
-                if text(action, "title").is_empty() {
-                    "新会话"
-                } else {
-                    text(action, "title")
-                },
-            );
+            let title = text(action, "title");
+            let title = if title.is_empty() { "新会话" } else { title };
+            let mut session = if sources == 0 { new_blank_session(workspace_id, title) } else { new_session(workspace_id, title) };
+            session["apiMode"] = doc["settings"]["generation"]["apiMode"].clone();
             if !text(action, "parentAssetId").is_empty() {
                 session["titleSource"] = json!("default");
                 let asset = find(doc, "assets", text(action, "parentAssetId"))?;
+                if let Some(mode) = result_api_mode(asset, result_job(doc, asset)) { session["apiMode"] = json!(mode); }
                 session["parentAssetId"] = asset["id"].clone();
                 session["parentSessionId"] = asset["sessionId"].clone();
                 session["draft"] = asset["submittedPrompt"].clone();
@@ -650,9 +668,9 @@ pub fn apply_action(doc: &mut Value, action: &Value) -> Result<()> {
                 for key in ["size", "quality", "complexity", "moderation", "background", "outputFormat", "outputCompression", "imageCount", "frameCount", "frameDurationMs"] {
                     if !text(asset,key).is_empty() { session[key] = asset[key].clone(); }
                 }
-                let selection = doc["jobs"].as_array().into_iter().flatten()
-                    .find(|job| job["assetIds"].as_array().is_some_and(|ids| ids.iter().any(|asset_id| asset_id == &asset["id"])))
-                    .and_then(|job| job.get("imageSelection"))
+                let job = result_job(doc, asset);
+                if let Some(mode) = result_api_mode(asset, job) { session["apiMode"] = json!(mode); }
+                let selection = job.and_then(|job| job.get("imageSelection"))
                     .filter(|selection| !text(selection,"providerId").is_empty() && !text(selection,"modelId").is_empty())
                     .cloned()
                     .or_else(|| doc["settings"]["providers"].as_array().into_iter().flatten()
@@ -671,6 +689,9 @@ pub fn apply_action(doc: &mut Value, action: &Value) -> Result<()> {
             list_mut(doc, "sessions")?.push(session);
         }
         "update_session" => {
+            if action.get("apiMode").is_some() && !matches!(text(action, "apiMode"), "images" | "responses") {
+                return Err("不支持的图像 API 类型".into());
+            }
             if let Some(selection)=action.get("imageSelection") {
                 if !selection.is_null()&&(!selection.is_object()||text(selection,"providerId").is_empty()||text(selection,"modelId").is_empty()){return Err("绘图模型选择格式错误".into());}
             }
@@ -683,6 +704,7 @@ pub fn apply_action(doc: &mut Value, action: &Value) -> Result<()> {
                 "originalPrompt",
                 "referenceIds",
                 "contextMode",
+                "apiMode",
                 "title",
                 "size",
                 "quality",
@@ -745,6 +767,21 @@ pub fn apply_action(doc: &mut Value, action: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webp_defaults_only_apply_to_fresh_sessions() {
+        let mut doc: Value = serde_json::from_str(SEED).unwrap();
+        apply_action(&mut doc, &json!({"type":"create_workspace","name":"Test"})).unwrap();
+        let workspace = doc["workspaces"].as_array().unwrap().last().unwrap()["id"].clone();
+        let created = |doc: &Value| doc["sessions"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(created(&doc)["outputCompression"], "85");
+        apply_action(&mut doc, &json!({"type":"create_session","workspaceId":workspace})).unwrap();
+        let blank = created(&doc);
+        assert_eq!(blank["outputFormat"], "webp");
+        assert_eq!(blank["outputCompression"], "85");
+        apply_action(&mut doc, &json!({"type":"create_session","workspaceId":workspace,"presetId":"preset-plush"})).unwrap();
+        assert!(created(&doc)["outputFormat"].is_null());
+    }
     #[test]
     fn discarded_sessions_are_atomic_persistent_reversible_and_syncable() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

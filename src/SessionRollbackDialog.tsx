@@ -51,7 +51,7 @@ export default function SessionRollbackDialog({ studio, sessionId, assetId, roun
         {preview && <>
           <p className="modal-description">保留第 {round} 轮及之前的内容，将之后 {preview.removedTurnCount} 轮的对话记录和 {preview.removedResultCount} 张生成图片移入系统回收站。</p>
           {preview.preservedResultCount > 0 && <p className="delete-session-notice">另有 {preview.preservedResultCount} 张仍在使用的图片会保留为参考素材。</p>}
-          <p className="delete-session-notice">{preview.hasResponse ? '回退后可在原会话输入新 Prompt，接续保留的结果。' : '这一轮没有 Responses 上下文，可以选用保留的图片作为参考图继续创作。'}</p>
+          <p className="delete-session-notice">{preview.hasResponse ? '回退后可在原会话输入新 Prompt，接续保留的结果。' : '要基于这一轮的图片继续修改，请选「以此图新建」。'}</p>
         </>}
         {error && <div role="alert"><p className="option-error">{error}</p><button type="button" className="button secondary small" onClick={() => { setError(''); setAttempt(value => value + 1); }}>重新检查</button></div>}
       </div>

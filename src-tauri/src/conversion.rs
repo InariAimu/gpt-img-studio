@@ -1,5 +1,5 @@
 use crate::store::{find, id, list_mut, text, Result, Store};
-use image::{DynamicImage, ImageDecoder, ImageFormat, RgbaImage};
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -38,23 +38,40 @@ struct Source {
     bytes: u64,
 }
 
-fn decode(bytes: &[u8]) -> Result<Source> {
+fn is_animated(bytes: &[u8], format: ImageFormat) -> Result<bool> {
     let input = Cursor::new(bytes);
-    let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
-    let animated = match format {
-        ImageFormat::Png => image::codecs::png::PngDecoder::new(input.clone())
+    match format {
+        ImageFormat::Png => image::codecs::png::PngDecoder::new(input)
             .and_then(|d| d.is_apng())
-            .map_err(|e| e.to_string())?,
-        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(input.clone())
-            .map_err(|e| e.to_string())?
-            .has_animation(),
-        ImageFormat::Jpeg => false,
-        _ => return Err("可转换静态 PNG、JPEG 和 WebP 原图".into()),
-    };
-    if animated {
+            .map_err(|e| e.to_string()),
+        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(input)
+            .map(|decoder| decoder.has_animation()).map_err(|e| e.to_string()),
+        ImageFormat::Gif => {
+            let decoder = image::codecs::gif::GifDecoder::new(input).map_err(|e| e.to_string())?;
+            let (w, h) = decoder.dimensions();
+            if u64::from(w) * u64::from(h) > 50_000_000 { return Err("图片超过 5000 万像素".into()); }
+            let mut frames = decoder.into_frames();
+            frames.next().transpose().map_err(|e| e.to_string())?;
+            Ok(frames.next().transpose().map_err(|e| e.to_string())?.is_some())
+        }
+        ImageFormat::Jpeg => Ok(false),
+        _ => Err("不支持的图片格式".into()),
+    }
+}
+
+fn decode(bytes: &[u8]) -> Result<Source> {
+    let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
+    if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP) {
+        return Err("可转换静态 PNG、JPEG 和 WebP 原图".into());
+    }
+    if is_animated(bytes, format)? {
         return Err("这是一张动图，请使用导出原图保留全部帧".into());
     }
-    let mut decoder = image::ImageReader::with_format(input, format)
+    decode_static(bytes, format)
+}
+
+fn decode_static(bytes: &[u8], format: ImageFormat) -> Result<Source> {
+    let mut decoder = image::ImageReader::with_format(Cursor::new(bytes), format)
         .into_decoder()
         .map_err(|e| e.to_string())?;
     let (width, height) = decoder.dimensions();
@@ -82,6 +99,10 @@ fn decode(bytes: &[u8]) -> Result<Source> {
 }
 
 impl Source {
+    fn webp(&self, quality: Option<u8>) -> Result<Vec<u8>> {
+        self.encode(&Variant { format: Format::Webp, quality, background: None })
+    }
+
     fn encode(&self, variant: &Variant) -> Result<Vec<u8>> {
         if variant.quality.is_some_and(|q| !QUALITIES.contains(&q)) {
             return Err("压缩质量档位无效".into());
@@ -125,6 +146,19 @@ impl Source {
             }
         }
     }
+}
+
+pub(crate) fn clipboard_reference(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let format = image::guess_format(&bytes).map_err(|e| e.to_string())?;
+    if is_animated(&bytes, format)? { return Ok(bytes); }
+    decode_static(&bytes, format)?.webp(Some(85))
+}
+
+pub(crate) fn lossless_webp_from_png(bytes: &[u8]) -> Result<Vec<u8>> {
+    if image::guess_format(bytes).ok() != Some(ImageFormat::Png) {
+        return Err("服务未返回无损 WebP 所需的 PNG 原图".into());
+    }
+    decode(bytes)?.webp(None)
 }
 
 fn load(store: &Store, asset_id: &str, source_path: &str) -> Result<(Value, Source)> {
@@ -477,6 +511,32 @@ pub async fn save_conversion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webp_clipboard_keeps_alpha_and_animated_frames() {
+        let pixels = RgbaImage::from_fn(32, 24, |x, y| image::Rgba([x as u8 * 7, y as u8 * 9, 120, x as u8 * 8]));
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(pixels.clone()).write_to(&mut png, ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let pasted = clipboard_reference(png.clone()).unwrap();
+        assert_eq!(image::guess_format(&pasted).unwrap(), ImageFormat::WebP);
+        assert_eq!(pasted, decode(&png).unwrap().webp(Some(85)).unwrap());
+        let converted = decode(&pasted).unwrap().pixels;
+        assert_eq!(converted.dimensions(), pixels.dimensions());
+        assert!(converted.pixels().zip(pixels.pixels()).all(|(a,b)| a[3] == b[3]));
+        let lossless = lossless_webp_from_png(&png).unwrap();
+        assert_eq!(decode(&lossless).unwrap().pixels, pixels);
+        assert!(lossless_webp_from_png(&pasted).is_err());
+
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for value in [0, 255] {
+                encoder.encode_frame(image::Frame::new(RgbaImage::from_pixel(8, 8, image::Rgba([value, 0, 0, 255])))).unwrap();
+            }
+        }
+        assert_eq!(clipboard_reference(gif.clone()).unwrap(), gif);
+    }
 
     #[test]
     fn transparent_pixels_require_an_explicit_jpeg_background_and_survive_lossless_webp() {

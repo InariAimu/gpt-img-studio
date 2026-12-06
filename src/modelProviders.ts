@@ -40,7 +40,7 @@ export function imageConnection(settings: Settings, override?: ModelSelection | 
   const model=provider?.models.find(m=>m.id===selection.modelId&&m.kind==='image');
   const mainId=configured.modelAssignments.imageMain.modelId;
   const mainModel=provider?.models.find(m=>m.id===mainId&&m.kind==='text'&&m.protocol==='responses')??provider?.models.find(m=>m.kind==='text'&&m.protocol==='responses');
-  const error=!provider||!model?'所选绘图模型已移除，请重新选择':configured.generation.apiMode==='responses'&&!mainModel?'此提供商还需配置支持 Responses 的语言主模型，或在设置中改用 Images API':'';
+  const error=!provider||!model?'所选绘图模型已移除，请重新选择':configured.generation.apiMode==='responses'&&!mainModel?'此提供商还需配置支持 Responses 的语言主模型，或切换到 Image API':'';
   return {selection,provider,model,mainModel,error};
 }
 
