@@ -1,4 +1,5 @@
 mod api_error;
+mod locale;
 mod conversion;
 mod network;
 mod provider;
@@ -426,10 +427,40 @@ async fn name_session(app: tauri::AppHandle, session_id: String) -> Result<Value
     run_naming(app, session_id, false).await
 }
 #[tauri::command]
-fn export_asset(store: State<'_, Store>, asset_id: String, destination: String) -> Result<()> {
+fn reveal_asset(store: State<'_, Store>, asset_id: String) -> Result<()> {
+    let doc = task_history::read_active_document(&store)?;
+    let path = store.asset_path(find(&doc, "assets", &asset_id)?)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!(r#"/select,"{}""#, recycle::shell_path(&path).display()))
+            .spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/open").arg("-R").arg(path)
+            .status().map_err(|e| e.to_string())?;
+        if status.success() { Ok(()) } else { Err("Finder 无法定位原图".into()) }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(path.parent().ok_or("图片目录无效")?)
+            .spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+fn bundled_sample(app: &tauri::AppHandle, asset: &Value) -> Result<Vec<u8>> {
+    let seed: Value = serde_json::from_str(store::SEED).map_err(|e| e.to_string())?;
+    let sample = find(&seed, "assets", text(asset, "id"))?;
+    let resource = app.asset_resolver().get(text(sample, "path").to_owned()).ok_or("找不到内置示例")?;
+    Ok(resource.bytes().to_vec())
+}
+
+#[tauri::command]
+fn export_asset(app: tauri::AppHandle, store: State<'_, Store>, asset_id: String, destination: String) -> Result<()> {
     let _operation = store.operation()?;
     let doc = store.read()?;
-    let source = store.asset_path(find(&doc, "assets", &asset_id)?)?;
+    let asset = find(&doc, "assets", &asset_id)?;
     let destination = PathBuf::from(destination);
     if !destination.is_absolute() {
         return Err("请选择一个绝对路径".into());
@@ -442,7 +473,11 @@ fn export_asset(store: State<'_, Store>, asset_id: String, destination: String) 
     if parent.starts_with(store.root.canonicalize().map_err(|e| e.to_string())?) {
         return Err("请选择本地图库目录以外的位置".into());
     }
-    fs::copy(source, destination).map_err(|e| format!("导出失败：{e}"))?;
+    if asset["demo"] == true {
+        fs::write(destination, bundled_sample(&app, asset)?).map_err(|e| format!("导出失败：{e}"))?;
+    } else {
+        fs::copy(store.asset_path(asset)?, destination).map_err(|e| format!("导出失败：{e}"))?;
+    }
     Ok(())
 }
 #[tauri::command]
@@ -835,9 +870,11 @@ pub fn run() {
             if let Some(path)=std::env::var_os("GPT_IMG_STUDIO_SYNC_CONFIG") {
                 sync::import_config(&app.state::<Store>(),&app.state::<sync::Runtime>(),PathBuf::from(path)).map_err(std::io::Error::other)?;
             }
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?
-                .data_directory(webview_directory)
-                .build()?;
+            let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?
+                .data_directory(webview_directory);
+            // The embedded browser can have a different language from the operating system.
+            let languages = serde_json::to_string(&locale::preferred_languages())?;
+            window.initialization_script(format!("window.__STUDIO_UI_LANGUAGES__ = {languages};")).build()?;
             let document=task_history::read_active_document(&app.state::<Store>()).map_err(std::io::Error::other)?;
             taskbar::initialize(app.handle(),&document);
             mcp::start(app.handle());
@@ -892,6 +929,9 @@ pub fn run() {
             import_image_data,
             name_session,
             export_asset,
+            reveal_asset,
+            conversion::clipboard_png,
+            conversion::convertible_assets,
             conversion::asset_file_sizes,
             conversion::inspect_conversion,
             conversion::conversion_estimates,

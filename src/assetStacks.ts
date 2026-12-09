@@ -1,7 +1,11 @@
 import type { Asset } from './types';
 
+export function isSessionResult(asset: Asset) {
+  return !!asset.sessionId && asset.model !== '本地导入' && !asset.referenceOnly;
+}
+
 export function assetStackKey(asset: Asset): string {
-  return asset.sessionId && asset.model !== '本地导入' && !asset.referenceOnly
+  return isSessionResult(asset)
     ? `session:${asset.sessionId}`
     : `asset:${asset.id}`;
 }

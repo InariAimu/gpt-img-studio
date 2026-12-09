@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import Konva from 'konva';
 import { Vector2 } from 'three';
@@ -24,18 +25,18 @@ export default forwardRef<CanvasHandle,Props>(function SketchCanvas({document:do
   const active=doc.layers.find(l=>l.id===selected);
   useLayoutEffect(()=>{const o=new ResizeObserver(entries=>{const r=entries[0].contentRect;setSize({width:r.width,height:r.height});});if(host.current)o.observe(host.current);return()=>o.disconnect();},[]);
   useEffect(()=>{
-    let r:SketchRenderer;try{r=new SketchRenderer();renderer.current=r;setSceneImage(r.renderer.domElement);setRenderVersion(v=>v+1);}catch(e){setRenderError('当前设备无法启动 3D 渲染；二维工具仍可使用。');onError(e);}
+    let r:SketchRenderer;try{r=new SketchRenderer();renderer.current=r;setSceneImage(r.renderer.domElement);setRenderVersion(v=>v+1);}catch(e){setRenderError(tr("当前设备无法启动 3D 渲染；二维工具仍可使用。"));onError(e);}
     return()=>{r?.dispose();renderer.current=null;};
   },[]);
   useLayoutEffect(()=>{
     if(!renderer.current||!sceneLayer?.scene)return;
-    try{renderer.current.render(sceneLayer.scene,...renderSize(sceneLayer,1600),editor);setRenderVersion(v=>v+1);}catch(e){setRenderError('3D 预览失败，请重新打开草图。');onError(e);}
+    try{renderer.current.render(sceneLayer.scene,...renderSize(sceneLayer,1600),editor);setRenderVersion(v=>v+1);}catch(e){setRenderError(tr("3D 预览失败，请重新打开草图。"));onError(e);}
   },[sceneImage,sceneLayer,selected,sceneSelection,tool,axes,grid]);
   const imageSources=doc.layers.filter(l=>l.kind==='image').map(l=>l.src!).join('|');
   useEffect(()=>{
     let cancelled=false;
     const sources=[...new Set(live.current.layers.filter(l=>l.kind==='image').map(l=>l.src!))];
-    Promise.all(sources.map(src=>new Promise<[string,HTMLImageElement]>((resolve,reject)=>{const img=new window.Image();img.onload=()=>resolve([src,img]);img.onerror=()=>reject(new Error('草图图片无法解码，请重新导入。'));img.src=src;})))
+    Promise.all(sources.map(src=>new Promise<[string,HTMLImageElement]>((resolve,reject)=>{const img=new window.Image();img.onload=()=>resolve([src,img]);img.onerror=()=>reject(new Error(tr("草图图片无法解码，请重新导入。")));img.src=src;})))
       .then(values=>{if(!cancelled)setImages(Object.fromEntries(values));}).catch(e=>{if(!cancelled)onError(e);});
     return()=>{cancelled=true;};
   },[imageSources]);
@@ -82,7 +83,7 @@ export default forwardRef<CanvasHandle,Props>(function SketchCanvas({document:do
     if(sceneTools.includes(tool))return;
     if(p.x<0||p.y<0||p.x>doc.width||p.y>doc.height||doc.layers.length>=200)return;
     if(tool==='text'){
-      const l=layerDefaults('text',{x:p.x,y:p.y,width:300,height:64,text:'双击或在右侧修改文字',fontSize:32,fill:color,strokeWidth:0});onEdit(d=>({...d,layers:[...d.layers,l]}),true);onSelect(l.id);onTool('select');return;
+      const l=layerDefaults('text',{x:p.x,y:p.y,width:300,height:64,text:tr("双击或在右侧修改文字"),fontSize:32,fill:color,strokeWidth:0});onEdit(d=>({...d,layers:[...d.layers,l]}),true);onSelect(l.id);onTool('select');return;
     }
     const l=layerDefaults(tool as 'rect'|'ellipse'|'arrow'|'pen',{x:p.x,y:p.y,width:1,height:1,stroke:color,strokeWidth:lineWidth,...(['pen','arrow'].includes(tool)?{points:[0,0,1,1]}:{})});
     drag.current={kind:'draw',id:l.id,x:p.x,y:p.y,startX:0,startY:0};onEdit(d=>({...d,layers:[...d.layers,l]}));onSelect(l.id);
@@ -102,10 +103,10 @@ export default forwardRef<CanvasHandle,Props>(function SketchCanvas({document:do
   useImperativeHandle(ref,()=>({
     fit:()=>setView({zoom:1,x:0,y:0}),zoom:factor=>setView(v=>({...v,zoom:Math.max(.2,Math.min(6,v.zoom*factor))})),
     exportPng:async()=>{
-      if(!art.current)throw new Error('画布尚未就绪');
+      if(!art.current)throw new Error(tr("画布尚未就绪"));
       const current=live.current,s=current.layers.find(l=>l.kind==='scene'&&l.visible);
-      if(s&&(!renderer.current||renderError))throw new Error('3D 渲染不可用，请恢复后再导出，或隐藏 3D 图层。');
-      if(current.layers.some(l=>l.kind==='image'&&l.visible&&!images[l.src!]))throw new Error('图片仍在载入，请稍后导出。');
+      if(s&&(!renderer.current||renderError))throw new Error(tr("3D 渲染不可用，请恢复后再导出，或隐藏 3D 图层。"));
+      if(current.layers.some(l=>l.kind==='image'&&l.visible&&!images[l.src!]))throw new Error(tr("图片仍在载入，请稍后导出。"));
       await window.document.fonts.ready;
       const container=window.document.createElement('div');const output=new Konva.Stage({container,width:current.width,height:current.height});
       try{
@@ -120,7 +121,7 @@ export default forwardRef<CanvasHandle,Props>(function SketchCanvas({document:do
     onDragEnd:(e:Konva.KonvaEventObject<DragEvent>)=>patch(l.id,{x:e.target.x(),y:e.target.y()},true),
     onTransformEnd:(e:Konva.KonvaEventObject<Event>)=>{const n=e.target;patch(l.id,{x:n.x(),y:n.y(),rotation:n.rotation(),scaleX:n.scaleX(),scaleY:n.scaleY()},true);}
   });
-  return <div className={`sketch-viewport tool-${tool}`} ref={host} onContextMenu={e=>e.preventDefault()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)onImport(f);}} aria-label="草图画布">
+  return <div className={`sketch-viewport tool-${tool}`} ref={host} onContextMenu={e=>e.preventDefault()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)onImport(f);}} aria-label={tr("草图画布")}>
     <div className="sketch-paper-preview" style={{left:offset.x,top:offset.y,width:doc.width*scale,height:doc.height*scale,background:doc.background==='transparent'?'repeating-conic-gradient(var(--checker-light) 0% 25%, var(--checker-dark) 25% 50%) 0 0 / 16px 16px':doc.background}}/>
     <Stage ref={stage} width={size.width} height={size.height} onPointerDown={down} onWheel={e=>{e.evt.preventDefault();if(drag.current)return;if(sceneEnabled&&sceneTools.includes(tool)&&sceneLayer?.scene&&!e.evt.ctrlKey){const c=sceneLayer.scene.camera;patch(sceneLayer.id,{scene:{...sceneLayer.scene,camera:{...c,distance:Math.max(2,Math.min(40,c.distance*Math.exp(e.evt.deltaY*.001)))}}});if(wheelTimer.current)clearTimeout(wheelTimer.current);wheelTimer.current=setTimeout(()=>{onCommit();wheelTimer.current=null;},250);}else setView(v=>({...v,zoom:Math.max(.2,Math.min(6,v.zoom*(e.evt.deltaY>0?.9:1.1)))}));}}>
       <Layer>
@@ -139,8 +140,8 @@ export default forwardRef<CanvasHandle,Props>(function SketchCanvas({document:do
         <Transformer ref={transformer} flipEnabled={false} rotateEnabled enabledAnchors={['top-left','top-right','bottom-left','bottom-right']} boundBoxFunc={(old,b)=>b.width<8||b.height<8||b.width>16000||b.height>16000?old:b}/>
       </Layer>
     </Stage>
-    {editor&&<div className="sketch-scene-hint" role="status">{editor.selection?<><strong>{sceneLayer?.scene?.entities.find(e=>e.id===editor.selection?.entityId)?.name}{editor.selection.joint&&jointAxis(tool)!==null?` · ${joints[editor.selection.joint]}`:''}</strong><span>{jointAxis(tool)!==null?'拖动圆环旋转 · 关节受人体范围约束 · Shift 吸附 15°':'拖物件沿地面移动 · 拖 XYZ 轴移动'}</span>{renderer.current?.warnings.get(editor.selection.entityId)&&<span>{renderer.current.warnings.get(editor.selection.entityId)}</span>}</>:<span>点击物件或肢体选取 · 空白处左键绕转</span>}</div>}
-    <div className="sketch-canvas-status">{doc.width} × {doc.height}<span>{Math.round(scale*100)}%</span><span>{editor?'右键平移相机 · 中键/滚轮缩放 · Ctrl 滚轮缩放画板':tool==='hand'?'拖动平移画布':'滚轮缩放 · 中键平移'}</span></div>
+    {editor&&<div className="sketch-scene-hint" role="status">{editor.selection?<><strong>{sceneLayer?.scene?.entities.find(e=>e.id===editor.selection?.entityId)?.name}{editor.selection.joint&&jointAxis(tool)!==null?` · ${tr(joints[editor.selection.joint])}`:''}</strong><span>{jointAxis(tool)!==null?tr("拖动圆环旋转 · 关节受人体范围约束 · Shift 吸附 15°"):tr("拖物件沿地面移动 · 拖 XYZ 轴移动")}</span>{renderer.current?.warnings.get(editor.selection.entityId)&&<span>{tr(renderer.current.warnings.get(editor.selection.entityId) || '')}</span>}</>:<span>{tr("点击物件或肢体选取 · 空白处左键绕转")}</span>}</div>}
+    <div className="sketch-canvas-status">{doc.width} × {doc.height}<span>{Math.round(scale*100)}%</span><span>{editor?tr("右键平移相机 · 中键/滚轮缩放 · Ctrl 滚轮缩放画板"):tool==='hand'?tr("拖动平移画布"):tr("滚轮缩放 · 中键平移")}</span></div>
     {renderError&&<div className="sketch-render-error" role="alert">{renderError}</div>}
   </div>;
 });

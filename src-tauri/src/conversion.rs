@@ -154,6 +154,59 @@ pub(crate) fn clipboard_reference(bytes: Vec<u8>) -> Result<Vec<u8>> {
     decode_static(&bytes, format)?.webp(Some(85))
 }
 
+#[tauri::command]
+pub async fn clipboard_png(app: AppHandle, asset_id: String) -> Result<tauri::ipc::Response> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let doc = crate::task_history::read_active_document(&store)?;
+        let asset = find(&doc, "assets", &asset_id)?;
+        if asset["demo"] == true {
+            return crate::svg::render(&crate::bundled_sample(&app, asset)?)
+                .map(|(_, _, png)| tauri::ipc::Response::new(png));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(store.asset_path(asset)?).and_then(|file| file.take(128 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 128 * 1024 * 1024 { return Err("单张图片不能超过 128 MiB".into()); }
+        if text(asset, "mime") == "image/svg+xml" {
+            return crate::svg::render(&bytes).map(|(_, _, png)| tauri::ipc::Response::new(png));
+        }
+        let format = image::guess_format(&bytes).map_err(|e| e.to_string())?;
+        let source = decode_static(&bytes, format)?;
+        let mut png = Cursor::new(Vec::new());
+        source.pixels.write_to(&mut png, ImageFormat::Png).map_err(|e| e.to_string())?;
+        Ok(tauri::ipc::Response::new(png.into_inner()))
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// Only inspect headers here; opening an image menu should not decode an entire stack.
+#[tauri::command]
+pub async fn convertible_assets(app: AppHandle, asset_ids: Vec<String>) -> Result<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let doc = crate::task_history::read_active_document(&store)?;
+        let requested: BTreeSet<_> = asset_ids.into_iter().collect();
+        let mut supported = Vec::new();
+        for asset in doc["assets"].as_array().into_iter().flatten() {
+            let id = text(asset, "id");
+            if !requested.contains(id) || asset["demo"] == true { continue; }
+            let Ok(path) = store.asset_path(asset) else { continue };
+            let Ok(file) = fs::File::open(path) else { continue };
+            let reader = std::io::BufReader::new(file);
+            let convertible = match text(asset, "mime") {
+                "image/jpeg" => true,
+                "image/png" => image::codecs::png::PngDecoder::new(reader)
+                    .and_then(|d| d.is_apng()).is_ok_and(|animated| !animated),
+                "image/webp" => image::codecs::webp::WebPDecoder::new(reader)
+                    .is_ok_and(|d| !d.has_animation()),
+                _ => false,
+            };
+            if convertible { supported.push(id.to_owned()); }
+        }
+        Ok(supported)
+    }).await.map_err(|e| e.to_string())?
+}
+
 pub(crate) fn lossless_webp_from_png(bytes: &[u8]) -> Result<Vec<u8>> {
     if image::guess_format(bytes).ok() != Some(ImageFormat::Png) {
         return Err("服务未返回无损 WebP 所需的 PNG 原图".into());
@@ -453,6 +506,7 @@ pub async fn save_conversion(
     source_path: String,
     variant: Variant,
     destination: Option<PathBuf>,
+    no_overwrite: Option<bool>,
     update_references: bool,
     token: String,
 ) -> Result<Value> {
@@ -487,7 +541,11 @@ pub async fn save_conversion(
             file.write_all(&bytes)
                 .and_then(|_| file.as_file().sync_all())
                 .map_err(|e| e.to_string())?;
-            file.persist(dest).map_err(|e| e.to_string())?;
+            if no_overwrite == Some(true) {
+                file.persist_noclobber(dest).map_err(|e| format!("无法创建转换副本（同名文件会保留）：{e}"))?;
+            } else {
+                file.persist(dest).map_err(|e| e.to_string())?;
+            }
             return Ok(Value::Null);
         }
         if bytes.len() as u64 >= src.bytes {

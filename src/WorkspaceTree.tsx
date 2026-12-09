@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { Folder, FolderOpen, Pencil, Plus } from 'lucide-react';
 import type { Studio } from './useStudio';
@@ -129,7 +130,7 @@ export default function WorkspaceTree({ studio, currentId, onOpen, onRename, onC
     void saveOrder(ids);
   }
 
-  return <div ref={tree} className={`workspace-tree ${draggingId ? 'is-dragging' : ''}`} aria-label="工作区列表" aria-busy={saving}
+  return <div ref={tree} className={`workspace-tree ${draggingId ? 'is-dragging' : ''}`} aria-label={tr("工作区列表")} aria-busy={saving}
     onPointerDownCapture={() => { if (!drag.current) suppressClick.current = false; }}
     onClickCapture={event => {
       // A drag (including a cancelled drag) must not turn into navigation on release.
@@ -140,7 +141,7 @@ export default function WorkspaceTree({ studio, currentId, onOpen, onRename, onC
       const current = workspace.id === currentId;
       const sessionCount = sessionCounts.get(workspace.id) ?? 0;
       return <div key={workspace.id} data-workspace-id={workspace.id} className={`workspace-row ${current ? 'current' : ''} ${draggingId === workspace.id ? 'dragging' : ''} ${drop?.rowId === workspace.id ? `drop-${drop.edge}` : ''}`}>
-        <button className="workspace-link" title={workspace.name} aria-current={current ? 'page' : undefined} aria-description={`${sessionCount} 个会话。按住并移动可排序，也可用 Alt 加上下方向键调整`} onClick={() => onOpen(workspace.id)}
+        <button className="workspace-link" title={workspace.name} aria-current={current ? 'page' : undefined} aria-description={tr("{0} 个会话。按住并移动可排序，也可用 Alt 加上下方向键调整", sessionCount)} onClick={() => onOpen(workspace.id)}
           onPointerDown={event => {
             if (event.button !== 0 || !event.isPrimary || busy.current || drag.current || workspaces.length < 2) return;
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -157,8 +158,8 @@ export default function WorkspaceTree({ studio, currentId, onOpen, onRename, onC
             [ids[index], ids[destination]] = [ids[destination], ids[index]];
             void saveOrder(ids);
           }}>{current ? <FolderOpen /> : <Folder />}<span className="workspace-name">{workspace.name}</span></button>
-        <button className="tree-rename icon-button" aria-label={`重命名工作区 ${workspace.name}`} title="重命名工作区" onClick={() => onRename(workspace.id)}><Pencil /></button>
-        <button className="tree-add icon-button" aria-label={`在 ${workspace.name} 新建会话`} onClick={() => onCreate(workspace.id)}><Plus /></button>
+        <button className="tree-rename icon-button" aria-label={tr("重命名工作区 {0}", workspace.name)} title={tr("重命名工作区")} onClick={() => onRename(workspace.id)}><Pencil /></button>
+        <button className="tree-add icon-button" aria-label={tr("在 {0} 新建会话", workspace.name)} onClick={() => onCreate(workspace.id)}><Plus /></button>
         <span className="workspace-session-count" aria-hidden="true">{sessionCount}</span>
       </div>;
     })}

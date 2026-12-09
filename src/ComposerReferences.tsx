@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { useRef, useState, type Dispatch, type PointerEvent, type SetStateAction } from 'react';
 import { X } from 'lucide-react';
 import type { Asset } from './types';
@@ -43,8 +44,8 @@ export default function ComposerReferences({ assets, count, imageUrl, onOpen, se
       const dropEdge = drag?.target === id && drag.source !== id
         ? (assets.findIndex(a => a.id === drag.source) < index ? 'after' : 'before') : undefined;
       return <div key={id} className="dock-reference" data-reference-id={id} data-drop-edge={dropEdge} data-dragging={drag?.source === id || undefined}>
-        <button type="button" className="dock-reference-preview" aria-label={`查看参考图 ${title}，第 ${index + 1} 张`}
-          title={assets.length > 1 ? '点击预览，拖动调整顺序（Alt + ← / →）' : '点击预览'}
+        <button type="button" className="dock-reference-preview" aria-label={tr("查看参考图 {0}，第 {1} 张", title, index + 1)}
+          title={assets.length > 1 ? tr("点击预览，拖动调整顺序（Alt + ← / →）") : tr("点击预览")}
           onPointerDown={event => {
             if (!event.isPrimary || event.button !== 0) return;
             suppressClick.current = false;
@@ -76,9 +77,9 @@ export default function ComposerReferences({ assets, count, imageUrl, onOpen, se
             const neighbor = assets[index + (event.key === 'ArrowLeft' ? -1 : 1)];
             if (neighbor) move(id, neighbor.id);
           }}>
-          <img src={imageUrl(asset, true)} alt="" draggable={false}/><span>{title}</span>
+          <img data-image-id={asset.id} src={imageUrl(asset, true)} alt="" draggable={false}/><span>{title}</span>
         </button>
-        <button type="button" className="icon-button" aria-label={`移除参考图 ${title}`} onClick={() => setReferenceIds(ids => ids.filter(item => item !== id))}><X/></button>
+        <button type="button" className="icon-button" aria-label={tr("移除参考图 {0}", title)} onClick={() => setReferenceIds(ids => ids.filter(item => item !== id))}><X/></button>
       </div>;
     })}
     <span className="reference-count">{count} / 8</span>

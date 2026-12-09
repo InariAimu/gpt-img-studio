@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { useEffect, useState } from 'react';
 import type { Job } from './types';
 
@@ -25,13 +26,13 @@ export default function GenerationElapsed({ job, startedAt }: { job?: Job; start
   const measured = job.displayElapsedMs != null;
   const elapsed = active ? now - start : job.displayElapsedMs ?? Date.parse(job.finishedAt || '') - Date.parse(job.createdAt);
   if (!Number.isFinite(elapsed)) return null;
-  const label = active ? '已用' : measured ? '总耗时' : job.status === 'completed' ? '生成耗时' : '耗时';
-  const hint = measured || active ? '从提交 Prompt 到图片加载完成；后台生成计至图片可显示，不包含之后回看的等待时间。' : '历史记录仅包含生成与本地保存耗时，未记录图片加载显示时间。';
+  const label = active ? tr("已用") : measured ? tr("总耗时") : job.status === 'completed' ? tr("生成耗时") : tr("耗时");
+  const hint = measured || active ? tr("从提交 Prompt 到图片加载完成；后台生成计至图片可显示，不包含之后回看的等待时间。") : tr("历史记录仅包含生成与本地保存耗时，未记录图片加载显示时间。");
   return <span className="generation-elapsed" title={hint}> · {label} {formatElapsed(elapsed)}</span>;
 }
 
 export async function waitForGeneratedImages(urls: string[]) {
-  if (!urls.length || urls.some(url => !url)) throw new Error('生成结果的图片路径不可用');
+  if (!urls.length || urls.some(url => !url)) throw new Error(tr("生成结果的图片路径不可用"));
   await Promise.all(urls.map(async url => {
     const image = new Image();
     image.src = url;

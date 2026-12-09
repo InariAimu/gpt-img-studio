@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
@@ -61,7 +62,7 @@ export default function ComposerMenu({ name, label, trigger, openMenu, setOpenMe
       aria-label={label} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
       onClick={() => setOpenMenu(open ? null : name)}>{trigger}</button>
     {open && <section ref={panel} id={id} role="dialog" aria-label={label} className={name === 'ai' ? 'ai-options' : 'generation-options menu-' + name}>
-      <div className="panel-label"><span>{label}</span><button type="button" className="icon-button" aria-label={`关闭${label}`} onClick={close}><X/></button></div>
+      <div className="panel-label"><span>{label}</span><button type="button" className="icon-button" aria-label={tr("关闭{0}", label)} onClick={close}><X/></button></div>
       {typeof children === 'function' ? children(close) : children}
     </section>}
   </div>;

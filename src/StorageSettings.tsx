@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { HardDrive, LoaderCircle } from 'lucide-react';
@@ -62,46 +63,44 @@ export default function StorageSettings({ studio }: { studio: Studio }) {
       studio.report(error);
     }
   }
-  const status = relocating ? '正在准备迁移…'
-    : activeTask || availability === 'busy' ? '有任务正在执行或排队，全部完成后即可迁移。'
-    : availability === 'error' ? '暂时无法确认任务状态，正在重试。'
-    : changing && availability === 'checking' ? '正在检查任务状态…' : '';
+  const status = relocating ? tr("正在准备迁移…")
+    : activeTask || availability === 'busy' ? tr("有任务正在执行或排队，全部完成后即可迁移。")
+    : availability === 'error' ? tr("暂时无法确认任务状态，正在重试。")
+    : changing && availability === 'checking' ? tr("正在检查任务状态…") : '';
 
   return <section className="settings-section">
     <div className="settings-section-heading"><HardDrive/><div>
-      <h2>图库与存储</h2><p>数据库、原图、预览和用量日志共用此目录。</p>
+      <h2>{tr("图库与存储")}</h2><p>{tr("数据库、原图、预览和用量日志共用此目录。")}</p>
     </div></div>
     <div className="storage-location">
       <div className="field">
-        <label className="field-label" htmlFor="library-directory">本地图库目录</label>
+        <label className="field-label" htmlFor="library-directory">{tr("本地图库目录")}</label>
         <div className="storage-location-input">
           <input id="library-directory" aria-describedby="library-migration-note" value={directory}
-            placeholder={desktop ? '输入或选择目录' : '请在桌面版中设置目录'}
+            placeholder={desktop ? tr("输入或选择目录") : tr("请在桌面版中设置目录")}
             disabled={!desktop || relocating} onChange={e => setDraft(e.target.value)}/>
-          <button className="button secondary small" disabled={!desktop || relocating} onClick={chooseDirectory}>选择目录</button>
+          <button className="button secondary small" disabled={!desktop || relocating} onClick={chooseDirectory}>{tr("选择目录")}</button>
         </div>
       </div>
       <div className="storage-location-footer">
-        <p id="library-migration-note" role="status">{status || '请选择空目录。确认迁移后，应用将重启并校验图库。'}</p>
+        <p id="library-migration-note" role="status">{status || tr("请选择空目录。确认迁移后，应用将重启并校验图库。")}</p>
         <button className="button secondary small" disabled={!canMove} onClick={openConfirmation}>
-          <HardDrive/>迁移图库
-        </button>
+          <HardDrive/>{tr("迁移图库")}</button>
       </div>
     </div>
-    {target && <Modal title="确认迁移图库？" onClose={() => { if (!relocating) setTarget(undefined); }}>
+    {target && <Modal title={tr("确认迁移图库？")} onClose={() => { if (!relocating) setTarget(undefined); }}>
       <div className="modal-content">
         <dl className="migration-paths">
-          <dt>当前目录</dt><dd>{studio.dataDir}</dd>
-          <dt>目标目录</dt><dd>{target}</dd>
+          <dt>{tr("当前目录")}</dt><dd>{studio.dataDir}</dd>
+          <dt>{tr("目标目录")}</dt><dd>{target}</dd>
         </dl>
-        <p className="move-session-description">应用将重启，把数据库、原图、预览和用量日志一起迁移到目标目录。校验成功后启用新目录。</p>
+        <p className="move-session-description">{tr("应用将重启，把数据库、原图、预览和用量日志一起迁移到目标目录。校验成功后启用新目录。")}</p>
         {status && <p className="option-error" role="status">{status}</p>}
       </div>
       <footer className="modal-footer">
-        <button className="button secondary" disabled={relocating} onClick={() => setTarget(undefined)}>取消</button>
+        <button className="button secondary" disabled={relocating} onClick={() => setTarget(undefined)}>{tr("取消")}</button>
         <button className="button primary" disabled={!canMove} onClick={confirmMove}>
-          {relocating ? <LoaderCircle className="spin"/> : <HardDrive/>}确认迁移并重启
-        </button>
+          {relocating ? <LoaderCircle className="spin"/> : <HardDrive/>}{tr("确认迁移并重启")}</button>
       </footer>
     </Modal>}
   </section>;

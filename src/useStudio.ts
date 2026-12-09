@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -7,6 +8,7 @@ import { SettingsWrites } from './settingsWrites';
 import { waitForGeneratedImages } from './GenerationElapsed';
 import { SYNC_INTERVAL_MS, type SyncView } from './syncState';
 import { apiErrorInfo, errorSummary } from './apiErrors';
+import { imageExportFilenames } from './sessionImages';
 import { browserLibrary, browserCommand } from './sketch/library';
 import type { Asset, Bootstrap, GalleryActivity, GenerationRequest, Job, NetworkConfig, NetworkState, RefineResult, SessionDeletePreview, SessionRollbackPreview, WorkspaceDeletePreview, Settings, StudioAction, StudioDocument, UsageSummary } from './types';
 
@@ -30,7 +32,7 @@ export function useStudio() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [mcp, setMcp] = useState<McpStatus>();
   const [mcpBusy, setMcpBusy] = useState(false);
-  const [conversionAssetId,setConversionAssetId] = useState<string | null>(null);
+  const [conversion,setConversion] = useState<{assets: Asset[]; total: number} | null>(null);
   const [galleryActivity,setGalleryActivity]=useState<GalleryActivity>({count:0,assetIds:[]});
   const [galleryDraft,setGalleryDraft]=useState<{assetIds:string[];selectedIds:string[]}|null>(null);
   const [activeGenerations, setActiveGenerations] = useState<Record<string, { startedAt: number; jobId: string }>>({});
@@ -70,7 +72,7 @@ export function useStudio() {
       setBoot(previous => ({ ...previous, document: { ...previous.document, settings: committedSettings.current } }));
       const message = String(error);
       setSettingsError(message);
-      notify(`设置保存失败，已恢复上次有效设置：${message}`, true);
+      notify(tr("设置保存失败，已恢复上次有效设置：{0}", tr(message)), true);
     },
     busy: setSettingsSaving,
   });
@@ -136,7 +138,7 @@ export function useStudio() {
     return()=>window.clearTimeout(timer);
   },[ready,boot.document.revision,refreshSync]);
   const requireDesktop = useCallback(() => {
-    if (!desktop) throw new Error('浏览器中仅提供界面预览，请在 Windows 桌面版使用此功能。');
+    if (!desktop) throw new Error(tr("浏览器中仅提供界面预览，请在 Windows 桌面版使用此功能。"));
   }, []);
   useEffect(()=>{
     if(!desktop)return;
@@ -151,7 +153,7 @@ export function useStudio() {
   const enqueueGalleryImport=useCallback(async(assetIds:string[])=>{
     requireDesktop();await settingsWrites.current!.idle();
     const tasks=await invoke<GalleryActivity>('enqueue_gallery_import',{assetIds});setGalleryActivity(tasks);
-    notify(`已将 ${assetIds.length} 张图片加入图库导入队列`);
+    notify(tr("已将 {0} 张图片加入图库导入队列", assetIds.length));
   },[requireDesktop,notify]);
   const controlGalleryImport=useCallback(async(taskId:string,action:'retry'|'cancel')=>{
     requireDesktop();setGalleryActivity(await invoke<GalleryActivity>('control_gallery_import',{taskId,action}));
@@ -189,7 +191,7 @@ export function useStudio() {
     const action={type:'move_session',id,workspaceId};
     const editor=sessionEditors.current.values().next().value;
     const document=await(editor?editor(action):mutate(action));
-    notify(`会话已移至「${document.workspaces.find(w=>w.id===workspaceId)?.name||'目标工作区'}」`);
+    notify(tr("会话已移至「{0}」", document.workspaces.find(w=>w.id===workspaceId)?.name||tr("目标工作区")));
     return document;
   },[mutate,notify]);
   const previewDeleteSession = useCallback(async (id:string) => {
@@ -203,7 +205,7 @@ export function useStudio() {
     const action = {type:'delete_session',id,referenceIds,token};
     const editor = sessionEditors.current.get(id);
     const document = await (editor ? editor(action) : mutate(action));
-    notify('会话已删除，移除内容已送入系统回收站');
+    notify(tr("会话已删除，移除内容已送入系统回收站"));
     return document;
   },[mutate,notify]);
   const previewSessionRollback = useCallback(async (id: string, assetId: string) => {
@@ -229,7 +231,7 @@ export function useStudio() {
     const action = {type:'delete_workspace',id,token};
     const editor = sessionEditors.current.values().next().value;
     const document = await (editor ? editor(action) : mutate(action));
-    notify('工作区已删除，参考图已保留；移除内容已送入系统回收站');
+    notify(tr("工作区已删除，参考图已保留；移除内容已送入系统回收站"));
     return document;
   }, [mutate,notify]);
   const previewDeleteSessions = useCallback(async (workspaceId:string, sessionIds:string[]) => {
@@ -239,50 +241,53 @@ export function useStudio() {
   const deleteSessions = useCallback(async (workspaceId:string, sessionIds:string[], token:string) => {
     await settingsWrites.current!.idle();
     const document = await mutate({type:'delete_sessions',workspaceId,sessionIds,token});
-    notify(`已删除 ${sessionIds.length} 个会话，参考图已保留；移除内容已送入系统回收站`);
+    notify(tr("已删除 {0} 个会话，参考图已保留；移除内容已送入系统回收站", sessionIds.length));
     return document;
   }, [mutate,notify]);
   const moveSessions = useCallback(async (sourceWorkspaceId:string, sessionIds:string[], workspaceId:string) => {
     const document = await mutate({type:'move_sessions',sourceWorkspaceId,sessionIds,workspaceId});
-    notify(`已将 ${sessionIds.length} 个会话移至「${document.workspaces.find(w=>w.id===workspaceId)?.name||'目标工作区'}」`);
+    notify(tr("已将 {0} 个会话移至「{1}」", sessionIds.length, document.workspaces.find(w=>w.id===workspaceId)?.name||tr("目标工作区")));
     return document;
   }, [mutate,notify]);
   const importImages = useCallback(async (asReference: boolean, workspaceId?: string, sessionId?: string) => {
     requireDesktop();
-    const selection = await open({ multiple: true, directory: false, title: asReference ? '导入参考图' : '导入图片', filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }] });
+    const selection = await open({ multiple: true, directory: false, title: asReference ? tr("导入参考图") : tr("导入图片"), filters: [{ name: tr("图片"), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }] });
     if (!selection) return [];
     const result = await invoke<{ document: StudioDocument; assetIds: string[]; count: number; errors: string[] }>('import_assets', { paths: Array.isArray(selection) ? selection : [selection], asReference, workspaceId: workspaceId || null, sessionId: sessionId || null });
     accept(result.document);
-    if (result.count) notify(`已导入 ${result.count} 张图片，原文件保留不变`);
+    if (result.count) notify(tr("已导入 {0} 张图片，原文件保留不变", result.count));
     if (result.errors.length) notify(result.errors.join('；'), true);
     return result.assetIds;
   }, [accept, notify, requireDesktop]);
+  const exportFilenames = useCallback((images: Asset[], extension: string) => {
+    return imageExportFilenames(images, bootRef.current.document, extension,
+      sessionId => invoke<Job[]>('session_jobs', {sessionId}));
+  }, []);
   const exportImage = useCallback(async (asset: Asset) => {
     requireDesktop();
-    if (asset.demo) { notify('示例插画用于界面预览，请使用导入或生成的实际图片。'); return; }
-    const extension = asset.path.split('.').pop() || 'png';
-    const safeName = asset.title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80) || 'image';
-    const destination = await save({ title: '导出原图', defaultPath: `${safeName}.${extension}`, filters: [{ name: '原图', extensions: [extension] }] });
+    const extension = asset.path.match(/\.([a-z0-9]+)$/i)?.[1] || 'png';
+    const [defaultPath] = await exportFilenames([asset], extension);
+    const destination = await save({ title: tr("导出原图"), defaultPath, filters: [{ name: tr("原图"), extensions: [extension] }] });
     if (!destination) return;
-    await invoke('export_asset', { assetId: asset.id, destination }); notify('原图已导出');
-  }, [notify, requireDesktop]);
+    await invoke('export_asset', { assetId: asset.id, destination }); notify(tr("原图已导出"));
+  }, [exportFilenames, notify, requireDesktop]);
   const refine = useCallback(async (prompt: string, referenceIds: string[], mode: string, sessionId: string) => {
     requireDesktop(); await settingsWrites.current!.idle(); return invoke<RefineResult>('refine_prompt', { prompt, referenceIds, mode, sessionId });
   }, [requireDesktop]);
   const importClipboardImages = useCallback(async (files: File[], workspaceId: string, sessionId: string) => {
     requireDesktop();
     const images = await Promise.all(files.map(async file => {
-      if (file.size > 20 * 1024 * 1024) throw new Error('单张粘贴图片不能超过 20 MB。');
+      if (file.size > 20 * 1024 * 1024) throw new Error(tr("单张粘贴图片不能超过 20 MB。"));
       const data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result).split(',')[1]);
-        reader.onerror = () => reject(new Error('无法读取剪贴板中的图片。'));
+        reader.onerror = () => reject(new Error(tr("无法读取剪贴板中的图片。")));
         reader.readAsDataURL(file);
       });
-      return { name: file.name || '粘贴的图片', data };
+      return { name: file.name || tr("粘贴的图片"), data };
     }));
     const result = await invoke<{ document: StudioDocument; assetIds: string[] }>('import_image_data', { images, workspaceId, sessionId });
-    accept(result.document); notify(`已添加 ${result.assetIds.length} 张参考图`);
+    accept(result.document); notify(tr("已添加 {0} 张参考图", result.assetIds.length));
     return result.assetIds;
   }, [requireDesktop, accept, notify]);
   const nameSession = useCallback(async (sessionId: string) => {
@@ -320,13 +325,13 @@ export function useStudio() {
         const assets = job.assetIds.map(id => document.assets.find(asset => asset.id === id));
         await waitForGeneratedImages(assets.map(asset => asset ? imageUrl(asset) : ''));
       } catch {
-        notify('生成完成，原图已保存；图片加载失败，请重新打开查看。', true);
+        notify(tr("生成完成，原图已保存；图片加载失败，请重新打开查看。"), true);
         return document;
       }
       const elapsedMs = Math.round(performance.now() - started);
       try { document = await mutate({ type: 'record_generation_elapsed', id: job.id, elapsedMs }); }
-      catch { notify('图片已生成并显示，但总耗时未能保存。', true); return document; }
-      notify('生成完成，原图已保存到本地图库');
+      catch { notify(tr("图片已生成并显示，但总耗时未能保存。"), true); return document; }
+      notify(tr("生成完成，原图已保存到本地图库"));
       return document;
     } finally {
       setActiveGenerations(current => { const next = { ...current }; delete next[request.sessionId]; return next; });
@@ -360,10 +365,10 @@ export function useStudio() {
   const usageRecords = useCallback(async () => { requireDesktop(); return invoke<UsageSummary>('usage_records'); },[requireDesktop]);
   const networkSettings = useCallback(async () => { requireDesktop(); await settingsWrites.current!.idle(); return invoke<NetworkState>('network_settings'); }, [requireDesktop]);
   const testNetworkSettings = useCallback(async (settings: NetworkConfig) => { requireDesktop(); return invoke<{ elapsedMs: number }>('test_network_settings', { settings }); }, [requireDesktop]);
-  const exportUsage = useCallback(async () => { requireDesktop(); const destination=await save({title:'导出用量记录',defaultPath:'image-studio-usage.jsonl',filters:[{name:'JSON Lines',extensions:['jsonl']}]});if(destination){await invoke('export_usage',{destination});notify('用量日志已导出');} },[requireDesktop,notify]);
-  const chooseDataDirectory = useCallback(async () => { requireDesktop(); return open({directory:true,multiple:false,title:'选择空的数据目录'}); },[requireDesktop]);
-  const relocateData = useCallback(async (destination:string) => { requireDesktop(); await settingsWrites.current!.idle(); await invoke('relocate_data',{destination});notify('正在迁移数据并重启应用…'); },[requireDesktop,notify]);
+  const exportUsage = useCallback(async () => { requireDesktop(); const destination=await save({title:tr("导出用量记录"),defaultPath:'image-studio-usage.jsonl',filters:[{name:'JSON Lines',extensions:['jsonl']}]});if(destination){await invoke('export_usage',{destination});notify(tr("用量日志已导出"));} },[requireDesktop,notify]);
+  const chooseDataDirectory = useCallback(async () => { requireDesktop(); return open({directory:true,multiple:false,title:tr("选择空的数据目录")}); },[requireDesktop]);
+  const relocateData = useCallback(async (destination:string) => { requireDesktop(); await settingsWrites.current!.idle(); await invoke('relocate_data',{destination});notify(tr("正在迁移数据并重启应用…")); },[requireDesktop,notify]);
   const runningJobCount = boot.document.runningJobCount ?? boot.document.jobs.filter(job => job.status === 'running').length;
-  return { ...boot, runningJobCount, accept, conversionAssetId, setConversionAssetId, flushSessionEditors, replaceConverted, registerSketchEditor, flushSketchEditors, apiError, setApiError, galleryActivity, galleryDraft, setGalleryDraft, requestGalleryImport, enqueueGalleryImport, controlGalleryImport, openGalleryPost, ready, loadError, toasts, settingsSaving, settingsError, sync, syncBusy, syncNow, refreshSync, mcp, mcpBusy, setMcpEnabled, notify, report, refresh, mutate, saveSettings, importImages, importClipboardImages, nameSession, exportImage, generate, generationStartedAt, refine, imageUrl, prepareAssetThumbnails, listModels, usageRecords, networkSettings, testNetworkSettings, exportUsage, chooseDataDirectory, relocateData, moveSession, registerSessionEditor, previewDeleteSession, deleteSession, previewSessionRollback, rollbackSession, previewDeleteWorkspace, deleteWorkspace, previewDeleteSessions, deleteSessions, moveSessions };
+  return { ...boot, runningJobCount, accept, conversion, setConversion, flushSessionEditors, replaceConverted, registerSketchEditor, flushSketchEditors, apiError, setApiError, galleryActivity, galleryDraft, setGalleryDraft, requestGalleryImport, enqueueGalleryImport, controlGalleryImport, openGalleryPost, ready, loadError, toasts, settingsSaving, settingsError, sync, syncBusy, syncNow, refreshSync, mcp, mcpBusy, setMcpEnabled, notify, report, refresh, mutate, saveSettings, importImages, importClipboardImages, nameSession, exportFilenames, exportImage, generate, generationStartedAt, refine, imageUrl, prepareAssetThumbnails, listModels, usageRecords, networkSettings, testNetworkSettings, exportUsage, chooseDataDirectory, relocateData, moveSession, registerSessionEditor, previewDeleteSession, deleteSession, previewSessionRollback, rollbackSession, previewDeleteWorkspace, deleteWorkspace, previewDeleteSessions, deleteSessions, moveSessions };
 }
 export type Studio = ReturnType<typeof useStudio>;

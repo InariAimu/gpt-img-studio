@@ -1,6 +1,16 @@
 use crate::store::Result;
 use std::path::Path;
 
+#[cfg(windows)]
+pub(crate) fn shell_path(path: &Path) -> std::path::PathBuf {
+    let display = path.to_string_lossy();
+    if let Some(unc) = display.strip_prefix(r"\\?\UNC\") {
+        Path::new(r"\\").join(unc)
+    } else {
+        Path::new(display.strip_prefix(r"\\?\").unwrap_or(&display)).to_path_buf()
+    }
+}
+
 pub fn directory(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
@@ -47,13 +57,7 @@ pub fn directory(path: &Path) -> Result<()> {
                     )
                     .map_err(|e| e.to_string())?;
                 // Shell parsing names do not accept Rust's canonical extended-length prefix.
-                let display = path.to_string_lossy();
-                let shell_path = if let Some(unc) = display.strip_prefix(r"\\?\UNC\") {
-                    Path::new(r"\\").join(unc)
-                } else {
-                    Path::new(display.strip_prefix(r"\\?\").unwrap_or(&display)).to_path_buf()
-                };
-                let wide: Vec<u16> = shell_path
+                let wide: Vec<u16> = shell_path(&path)
                     .as_os_str()
                     .encode_wide()
                     .chain(Some(0))

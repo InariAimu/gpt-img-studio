@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { FileImage } from 'lucide-react';
@@ -54,9 +55,9 @@ export function LibraryStorageSummary({assets, dataDir}: {assets: Asset[]; dataD
     return [...files.values()].reduce((sum, bytes) => sum + bytes, 0);
   }, [desktop, diskSizes, local]);
 
-  return <div className="sidebar-storage-summary" title="张数包含成品图与参考图，大小按已在本机保存的原文件去重统计">
-    <span>{count} 张本地图片</span><span aria-hidden="true">·</span>
-    <span>{total !== undefined ? fileSize(total) : desktop && disk?.key !== key ? '统计中…' : '大小未知'}</span>
+  return <div className="sidebar-storage-summary" title={tr("张数包含成品图与参考图，大小按已在本机保存的原文件去重统计")}>
+    <span>{tr("{0} 张本地图片", count)}</span><span aria-hidden="true">·</span>
+    <span>{total !== undefined ? fileSize(total) : desktop && disk?.key !== key ? tr("统计中…") : tr("大小未知")}</span>
   </div>;
 }
 
@@ -89,13 +90,13 @@ export function AssetFileInfo({ asset, active = true }: { asset: Asset; active?:
     return () => { live = false; };
   }, [active, asset.demo, asset.id, asset.path, bytes]);
   const format = asset.mime === 'image/svg+xml' ? 'SVG' : asset.mime === 'image/webp' ? 'WebP' : asset.mime.replace('image/', '').toUpperCase();
-  return <span className="asset-file-info">{format}{!asset.demo && <> · {bytes !== undefined ? fileSize(bytes) : loaded?.path === asset.path ? '大小未知' : '…'}</>}</span>;
+  return <span className="asset-file-info">{format}{!asset.demo && <> · {bytes !== undefined ? fileSize(bytes) : loaded?.path === asset.path ? tr("大小未知") : '…'}</>}</span>;
 }
 
 export function ConversionButton({asset, studio, variant = 'toolbar'}: {asset: Asset; studio: Studio; variant?: 'toolbar' | 'inspector' | 'icon'}) {
   if (asset.demo || !['image/png','image/jpeg','image/webp'].includes(asset.mime)) return null;
   const className = { toolbar: 'button ghost small', inspector: 'button secondary', icon: 'icon-button' }[variant];
-  return <button type="button" className={className} aria-label="转换格式" title="转换格式" onClick={() => studio.setConversionAssetId(asset.id)}>
-    <FileImage/>{variant !== 'icon' && '转换格式…'}
+  return <button type="button" className={className} aria-label={tr("转换格式")} title={tr("转换格式")} onClick={() => studio.setConversion({assets:[asset], total:1})}>
+    <FileImage/>{variant !== 'icon' && tr("转换格式…")}
   </button>;
 }
